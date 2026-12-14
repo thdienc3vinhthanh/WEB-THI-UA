@@ -1,0 +1,46 @@
+{
+  "firestore": {
+    "database": "ai-studio-49acad49-48b7-4043-83e2-4ad1a5da245f",
+    "rules": "firestore.rules",
+    "indexes": "firestore.indexes.json"
+  },
+  "hosting": {
+    "public": "dist",
+    "ignore": [
+      "firebase.json",
+      "**/.*",
+      "**/node_modules/**",
+      "DRAFT_firestore.rules",
+      "firestore.rules.test.ts",
+      "firebase-blueprint.json",
+      "security_spec.md",
+      "HUONG_DAN_FIREBASE_SPARK.md"
+    ],
+    "rewrites": [
+      {
+        "source": "**",
+        "destination": "/index.html"
+      }
+    ],
+    "headers": [
+      {
+        "source": "/index.html",
+        "headers": [
+          {
+            "key": "Cache-Control",
+            "value": "no-cache, no-store, must-revalidate"
+          }
+        ]
+      },
+      {
+        "source": "/assets/**",
+        "headers": [
+          {
+            "key": "Cache-Control",
+            "value": "public, max-age=31536000, immutable"
+          }
+        ]
+      }
+    ]
+  }
+}

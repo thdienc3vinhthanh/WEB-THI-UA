@@ -1,0 +1,390 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { Save, Sparkles } from 'lucide-react';
+import { AccessGate } from '../components/AccessGate';
+import { useApp } from '../contexts/AppContext';
+import { upsertDocument } from '../services/firestoreService';
+import { CleaningCategory, CleaningRecord, CleaningStatus } from '../types';
+import { findWeekForDate, formatDateDDMMYYYY, getTodayISO_VN, makeSafeId } from '../utils/vietnamese';
+
+const CATEGORIES: Array<{ id: CleaningCategory; label: string }> = [
+  { id: 'classroom', label: '1. Vệ sinh phòng học hằng ngày' },
+  { id: 'hallway', label: '2. Vệ sinh hành lang' },
+  { id: 'weekend_cleaning', label: '3. Vệ sinh cuối tuần' },
+  { id: 'flowerbed', label: '4. Làm cỏ và chăm sóc bồn hoa' },
+  { id: 'assigned_area', label: '5. Vệ sinh khu vực được phân công' },
+  { id: 'campus_landscape', label: '6. Giữ gìn cảnh quan trường học' },
+];
+
+interface CleaningDraft {
+  status: CleaningStatus;
+  points: number;
+  notes: string;
+  evidenceNote: string;
+}
+
+export function CleaningPage() {
+  const {
+    effectiveRole,
+    assignedClassIds,
+    firebaseUser,
+    userAccount,
+    classes,
+    weeks,
+    cleaningRecords,
+    showToast,
+  } = useApp();
+
+  const isAdmin = effectiveRole === 'admin';
+  const [date, setDate] = useState(getTodayISO_VN());
+  const [category, setCategory] = useState<CleaningCategory>('weekend_cleaning');
+  const [inspectorName, setInspectorName] = useState(userAccount?.displayName || 'Đoàn trường');
+  const [drafts, setDrafts] = useState<Record<string, CleaningDraft>>({});
+  const [saving, setSaving] = useState(false);
+
+  const detectedWeek = useMemo(
+    () => findWeekForDate(date, weeks) || weeks[weeks.length - 1],
+    [date, weeks]
+  );
+
+  const ensuredDefaultPts = useMemo(() => {
+    if (category === 'flowerbed') return detectedWeek?.flowerbedPointsEnsured ?? 10;
+    if (category === 'weekend_cleaning') return detectedWeek?.cleaningPointsEnsured ?? 10;
+    return 5;
+  }, [category, detectedWeek]);
+
+  const notEnsuredDefaultPts = useMemo(() => {
+    if (category === 'flowerbed') return detectedWeek?.flowerbedPointsNotEnsured ?? -10;
+    if (category === 'weekend_cleaning') return detectedWeek?.cleaningPointsNotEnsured ?? -10;
+    return -5;
+  }, [category, detectedWeek]);
+
+  const visibleClasses = useMemo(
+    () => (isAdmin ? classes : classes.filter((c) => assignedClassIds.includes(c.id))),
+    [classes, isAdmin, assignedClassIds]
+  );
+
+  useEffect(() => {
+    const next: Record<string, CleaningDraft> = {};
+    for (const cls of visibleClasses) {
+      const existing = cleaningRecords.find(
+        (r) => !r.deleted && r.date === date && r.category === category && r.classId === cls.id
+      );
+      next[cls.id] = {
+        status: existing?.status ?? 'not_checked',
+        points: existing?.points ?? 0,
+        notes: existing?.notes ?? '',
+        evidenceNote: existing?.evidenceNote ?? '',
+      };
+    }
+    setDrafts(next);
+  }, [date, category, visibleClasses, cleaningRecords]);
+
+  if (effectiveRole === 'public') {
+    return (
+      <AccessGate
+        title="Kiểm tra vệ sinh trường lớp là dữ liệu nội bộ"
+        description="Vui lòng đăng nhập bằng tài khoản Quản trị viên Đoàn trường hoặc Giáo viên chủ nhiệm."
+      />
+    );
+  }
+
+  const setStatusForRow = (classId: string, status: CleaningStatus) => {
+    const defaultPts =
+      status === 'ensured' ? ensuredDefaultPts : status === 'not_ensured' ? notEnsuredDefaultPts : 0;
+    setDrafts((prev) => ({
+      ...prev,
+      [classId]: {
+        ...(prev[classId] || { status: 'not_checked', points: 0, notes: '', evidenceNote: '' }),
+        status,
+        points: defaultPts,
+      },
+    }));
+  };
+
+  const applyAllCheckedStatus = (status: CleaningStatus) => {
+    const defaultPts =
+      status === 'ensured' ? ensuredDefaultPts : status === 'not_ensured' ? notEnsuredDefaultPts : 0;
+    setDrafts((prev) => {
+      const next: Record<string, CleaningDraft> = {};
+      for (const cls of visibleClasses) {
+        next[cls.id] = {
+          ...(prev[cls.id] || { notes: '', evidenceNote: '' }),
+          status,
+          points: defaultPts,
+        };
+      }
+      return next;
+    });
+  };
+
+  const handleSaveBatch = async () => {
+    if (!isAdmin || !firebaseUser || !detectedWeek) return;
+    if (detectedWeek.status === 'finalized') {
+      showToast(`${detectedWeek.name} đã khóa. Vui lòng mở khóa tuần trước khi lưu.`, 'error');
+      return;
+    }
+
+    setSaving(true);
+    try {
+      let countSaved = 0;
+      for (const cls of visibleClasses) {
+        const d = drafts[cls.id];
+        if (!d) continue;
+        const existing = cleaningRecords.find(
+          (r) => !r.deleted && r.date === date && r.category === category && r.classId === cls.id
+        );
+        if (d.status === 'not_checked' && !existing && !d.notes.trim()) continue;
+
+        const recId = existing?.id || makeSafeId(`cln_${date}_${category}_${cls.id}`);
+        const payload: CleaningRecord = {
+          id: recId,
+          date,
+          weekId: detectedWeek.id,
+          classId: cls.id,
+          className: cls.name,
+          grade: cls.grade,
+          category,
+          status: d.status,
+          points: d.status === 'not_checked' ? 0 : Number(d.points) || 0,
+          notes: d.notes.trim(),
+          evidenceNote: d.evidenceNote.trim(),
+          inspectorName: inspectorName.trim() || 'Đoàn trường',
+          recordedByUid: firebaseUser.uid,
+          deleted: false,
+        };
+        await upsertDocument('cleaning_records', payload, undefined, !existing);
+        countSaved += 1;
+      }
+      showToast(`Đã lưu kết quả kiểm tra vệ sinh ngày ${formatDateDDMMYYYY(date)} (${countSaved} lớp).`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Lỗi khi lưu kết quả vệ sinh.', 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  // Summary stats for the 31 classes in the selected week
+  const weekSummaryByClass = useMemo(() => {
+    return visibleClasses.map((cls) => {
+      const clsRecs = cleaningRecords.filter(
+        (r) => !r.deleted && r.weekId === detectedWeek?.id && r.classId === cls.id
+      );
+      const ensured = clsRecs.filter((r) => r.status === 'ensured').length;
+      const notEnsured = clsRecs.filter((r) => r.status === 'not_ensured').length;
+      const totalPts = clsRecs.reduce((a, r) => a + (r.status === 'not_checked' ? 0 : r.points), 0);
+      return { cls, ensured, notEnsured, totalPts };
+    });
+  }, [visibleClasses, cleaningRecords, detectedWeek?.id]);
+
+  return (
+    <div className="space-y-6">
+      <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div>
+            <div className="flex items-center gap-2 text-xs font-semibold text-blue-700 mb-1">
+              <Sparkles className="w-4 h-4" />
+              <span>Không tự động xem "Chưa kiểm tra" là "Đảm bảo"</span>
+            </div>
+            <h2 className="text-lg font-bold text-slate-900">Quản lý Vệ sinh trường lớp & Bồn hoa</h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              {detectedWeek ? `${detectedWeek.name} · ` : ''}Mức điểm hiện tại: Đảm bảo ({ensuredDefaultPts >= 0 ? `+${ensuredDefaultPts}` : ensuredDefaultPts}đ) / Chưa đảm bảo ({notEnsuredDefaultPts}đ)
+            </p>
+          </div>
+
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={handleSaveBatch}
+              disabled={saving}
+              className="inline-flex items-center gap-2 px-4 py-2.5 bg-blue-700 hover:bg-blue-800 disabled:opacity-50 text-white text-xs font-bold rounded-lg shrink-0"
+            >
+              <Save className="w-4 h-4" />
+              {saving ? 'Đang lưu...' : 'Lưu kiểm tra hàng loạt'}
+            </button>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">Ngày kiểm tra</label>
+            <input
+              type="date"
+              value={date}
+              onChange={(e) => setDate(e.target.value)}
+              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">Nội dung kiểm tra</label>
+            <select
+              value={category}
+              onChange={(e) => setCategory(e.target.value as CleaningCategory)}
+              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white font-semibold"
+            >
+              {CATEGORIES.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.label}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">Người kiểm tra</label>
+            <input
+              type="text"
+              disabled={!isAdmin}
+              value={inspectorName}
+              onChange={(e) => setInspectorName(e.target.value)}
+              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg disabled:bg-slate-100"
+            />
+          </div>
+        </div>
+
+        {isAdmin && (
+          <div className="flex flex-wrap items-center gap-2 pt-1 text-xs">
+            <span className="text-slate-600 font-medium">Chọn nhanh tất cả lớp:</span>
+            <button
+              type="button"
+              onClick={() => applyAllCheckedStatus('ensured')}
+              className="px-3 py-1.5 bg-emerald-50 border border-emerald-200 text-emerald-800 font-semibold rounded-lg hover:bg-emerald-100"
+            >
+              Tất cả Đảm bảo
+            </button>
+            <button
+              type="button"
+              onClick={() => applyAllCheckedStatus('not_checked')}
+              className="px-3 py-1.5 bg-slate-100 border border-slate-300 text-slate-700 font-semibold rounded-lg hover:bg-slate-200"
+            >
+              Đặt lại Chưa kiểm tra
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Batch Entry Table */}
+      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm text-left">
+            <thead className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600">
+              <tr>
+                <th className="px-3 py-3 w-12 text-center">STT</th>
+                <th className="px-3 py-3">Lớp</th>
+                <th className="px-3 py-3">Kết quả kiểm tra</th>
+                <th className="px-3 py-3 text-right">Điểm cộng/trừ</th>
+                <th className="px-3 py-3">Nhận xét</th>
+                <th className="px-3 py-3">Minh chứng (link / ghi chú ảnh)</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {visibleClasses.map((cls, idx) => {
+                const d = drafts[cls.id] || {
+                  status: 'not_checked',
+                  points: 0,
+                  notes: '',
+                  evidenceNote: '',
+                };
+                return (
+                  <tr key={cls.id} className="hover:bg-slate-50">
+                    <td className="px-3 py-2.5 text-center text-slate-500 tabular-nums">{idx + 1}</td>
+                    <td className="px-3 py-2.5 font-bold text-slate-900">{cls.name}</td>
+                    <td className="px-3 py-2.5">
+                      <div className="flex flex-wrap gap-1.5">
+                        {(
+                          [
+                            { val: 'ensured', label: 'Đảm bảo', activeCls: 'bg-emerald-600 text-white border-emerald-600' },
+                            { val: 'not_ensured', label: 'Chưa đảm bảo', activeCls: 'bg-red-600 text-white border-red-600' },
+                            { val: 'not_checked', label: 'Chưa kiểm tra', activeCls: 'bg-slate-700 text-white border-slate-700' },
+                          ] as const
+                        ).map((opt) => (
+                          <button
+                            key={opt.val}
+                            type="button"
+                            disabled={!isAdmin}
+                            onClick={() => setStatusForRow(cls.id, opt.val)}
+                            className={`px-2.5 py-1 text-xs font-semibold rounded-md border transition-colors ${
+                              d.status === opt.val
+                                ? opt.activeCls
+                                : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-100'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </td>
+                    <td className="px-3 py-2.5 text-right">
+                      <input
+                        type="number"
+                        disabled={!isAdmin || d.status === 'not_checked'}
+                        value={d.status === 'not_checked' ? 0 : d.points}
+                        onChange={(e) =>
+                          setDrafts((prev) => ({
+                            ...prev,
+                            [cls.id]: { ...d, points: Number(e.target.value) },
+                          }))
+                        }
+                        className="w-20 px-2 py-1 text-right font-mono text-sm border border-slate-300 rounded-md disabled:bg-slate-100 tabular-nums"
+                      />
+                    </td>
+                    <td className="px-3 py-2.5">
+                      <input
+                        type="text"
+                        disabled={!isAdmin}
+                        value={d.notes}
+                        onChange={(e) =>
+                          setDrafts((prev) => ({
+                            ...prev,
+                            [cls.id]: { ...d, notes: e.target.value },
+                          }))
+                        }
+                        placeholder="Nhận xét..."
+                        className="w-full min-w-[150px] px-2.5 py-1 text-xs border border-slate-300 rounded-md disabled:bg-slate-100"
+                      />
+                    </td>
+                    <td className="px-3 py-2.5">
+                      <input
+                        type="text"
+                        disabled={!isAdmin}
+                        value={d.evidenceNote}
+                        onChange={(e) =>
+                          setDrafts((prev) => ({
+                            ...prev,
+                            [cls.id]: { ...d, evidenceNote: e.target.value },
+                          }))
+                        }
+                        placeholder="URL ảnh / mô tả minh chứng..."
+                        className="w-full min-w-[150px] px-2.5 py-1 text-xs border border-slate-300 rounded-md disabled:bg-slate-100"
+                      />
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Summary Table across 31 classes */}
+      <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+        <h3 className="text-sm font-bold text-slate-900">
+          Bảng tổng hợp vệ sinh tuần ({detectedWeek?.name || ''})
+        </h3>
+        <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-2.5">
+          {weekSummaryByClass.map(({ cls, ensured, notEnsured, totalPts }) => (
+            <div key={cls.id} className="p-2.5 border border-slate-200 rounded-lg text-xs">
+              <div className="flex items-center justify-between font-bold text-slate-900 mb-1">
+                <span>{cls.name}</span>
+                <span className={totalPts < 0 ? 'text-red-600 font-mono' : 'text-emerald-700 font-mono'}>
+                  {totalPts > 0 ? `+${totalPts}` : totalPts}
+                </span>
+              </div>
+              <div className="text-[11px] text-slate-500">
+                Đạt: {ensured} · Chưa đạt: {notEnsured}
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}

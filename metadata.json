@@ -1,0 +1,6 @@
+{
+  "name": "Hệ thống Quản lý Nề nếp và Thi đua - THPT Vĩnh Thạnh",
+  "description": "Hệ thống quản lý nề nếp, điểm danh, vi phạm, sổ đầu bài, vệ sinh, phong trào và tổng kết thi đua tuần của Đoàn Thanh Niên Trường THPT Vĩnh Thạnh (Năm học 2026 - 2027).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

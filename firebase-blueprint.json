@@ -1,0 +1,504 @@
+{
+  "entities": {
+    "SettingPublic": {
+      "title": "SettingPublic",
+      "description": "Cấu hình chung công khai của trường và hệ thống thi đua",
+      "type": "object",
+      "properties": {
+        "schoolName": { "type": "string", "maxLength": 160 },
+        "managingUnit": { "type": "string", "maxLength": 160 },
+        "systemTitle": { "type": "string", "maxLength": 200 },
+        "currentSchoolYearId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "currentSchoolYearLabel": { "type": "string", "maxLength": 40 },
+        "activeWeekId": { "type": "string", "maxLength": 128 },
+        "logoDataUrl": { "type": "string", "maxLength": 350000 },
+        "defaultStartScore": { "type": "number" },
+        "warningThreshold": { "type": "number" },
+        "announcements": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["schoolName", "managingUnit", "systemTitle", "currentSchoolYearId", "defaultStartScore", "warningThreshold"]
+    },
+    "SchoolYear": {
+      "title": "SchoolYear",
+      "description": "Năm học quản lý thi đua",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "maxLength": 60 },
+        "startDate": { "type": "string", "maxLength": 20 },
+        "endDate": { "type": "string", "maxLength": 20 },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "isActive"]
+    },
+    "SchoolClass": {
+      "title": "SchoolClass",
+      "description": "Thông tin lớp học trong trường (31 lớp)",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "maxLength": 20 },
+        "grade": { "type": "string", "enum": ["10", "11", "12"] },
+        "studentCount": { "type": "number" },
+        "homeroomTeacherName": { "type": "string", "maxLength": 120 },
+        "homeroomTeacherId": { "type": "string", "maxLength": 128 },
+        "active": { "type": "boolean" },
+        "schoolYearId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "order": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "grade", "studentCount", "active", "schoolYearId"]
+    },
+    "Student": {
+      "title": "Student",
+      "description": "Học sinh thuộc một lớp học cụ thể",
+      "type": "object",
+      "properties": {
+        "studentCode": { "type": "string", "maxLength": 40 },
+        "fullName": { "type": "string", "maxLength": 120 },
+        "normalizedName": { "type": "string", "maxLength": 120 },
+        "dateOfBirth": { "type": "string", "maxLength": 20 },
+        "classId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "className": { "type": "string", "maxLength": 20 },
+        "grade": { "type": "string", "enum": ["10", "11", "12"] },
+        "status": { "type": "string", "enum": ["active", "transferred", "dropped"] },
+        "schoolYearId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "deleted": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["studentCode", "fullName", "normalizedName", "classId", "className", "grade", "status", "schoolYearId"]
+    },
+    "Teacher": {
+      "title": "Teacher",
+      "description": "Giáo viên chủ nhiệm",
+      "type": "object",
+      "properties": {
+        "fullName": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 160 },
+        "assignedClassIds": { "type": "array" },
+        "active": { "type": "boolean" },
+        "schoolYearId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["fullName", "assignedClassIds", "active", "schoolYearId"]
+    },
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Tài khoản phân quyền hệ thống",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 160 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "enum": ["admin", "gvcn"] },
+        "assignedClassIds": { "type": "array" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "role", "assignedClassIds", "active"]
+    },
+    "StaffInvite": {
+      "title": "StaffInvite",
+      "description": "Danh sách email giáo viên/cán bộ được cấp quyền truy cập",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "maxLength": 160 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "enum": ["admin", "gvcn"] },
+        "assignedClassIds": { "type": "array" },
+        "active": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "displayName", "role", "assignedClassIds", "active"]
+    },
+    "AdminMarker": {
+      "title": "AdminMarker",
+      "description": "Định danh tài khoản quản trị viên",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 160 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email"]
+    },
+    "CompetitionWeek": {
+      "title": "CompetitionWeek",
+      "description": "Tuần thi đua (Thứ 6 tuần trước đến Thứ 5 tuần sau)",
+      "type": "object",
+      "properties": {
+        "weekNumber": { "type": "number" },
+        "name": { "type": "string", "maxLength": 100 },
+        "schoolYearId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "startDate": { "type": "string", "maxLength": 20 },
+        "endDate": { "type": "string", "maxLength": 20 },
+        "activeDays": { "type": "array" },
+        "holidays": { "type": "array" },
+        "startScore": { "type": "number" },
+        "themeId": { "type": "string", "maxLength": 128 },
+        "themeName": { "type": "string", "maxLength": 200 },
+        "status": { "type": "string", "enum": ["not_started", "in_progress", "finalized"] },
+        "published": { "type": "boolean" },
+        "isHistorical": { "type": "boolean" },
+        "laborPenaltyEnabled": { "type": "boolean" },
+        "laborPenaltyThreshold": { "type": "number" },
+        "requireLastPlaceLaborIfNoneBelow": { "type": "boolean" },
+        "cleaningPointsEnsured": { "type": "number" },
+        "cleaningPointsNotEnsured": { "type": "number" },
+        "flowerbedPointsEnsured": { "type": "number" },
+        "flowerbedPointsNotEnsured": { "type": "number" },
+        "tieWinnerOverrides": { "type": "object" },
+        "lastPlaceOverrides": { "type": "object" },
+        "notes": { "type": "string", "maxLength": 500 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["weekNumber", "name", "schoolYearId", "startDate", "endDate", "activeDays", "startScore", "status", "published"]
+    },
+    "ViolationType": {
+      "title": "ViolationType",
+      "description": "Danh mục lỗi vi phạm và mức điểm trừ mặc định",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "maxLength": 40 },
+        "name": { "type": "string", "maxLength": 140 },
+        "defaultPoints": { "type": "number" },
+        "pointsOptions": { "type": "array" },
+        "isAbsenceExcused": { "type": "boolean" },
+        "isAbsenceUnexcused": { "type": "boolean" },
+        "isLate": { "type": "boolean" },
+        "active": { "type": "boolean" },
+        "order": { "type": "number" }
+      },
+      "required": ["code", "name", "defaultPoints", "active"]
+    },
+    "ViolationRecord": {
+      "title": "ViolationRecord",
+      "description": "Bản ghi vi phạm nội quy của học sinh",
+      "type": "object",
+      "properties": {
+        "date": { "type": "string", "maxLength": 20 },
+        "weekId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "session": { "type": "string", "enum": ["morning", "afternoon"] },
+        "grade": { "type": "string", "enum": ["10", "11", "12"] },
+        "classId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "className": { "type": "string", "maxLength": 20 },
+        "studentId": { "type": "string", "maxLength": 128 },
+        "studentCode": { "type": "string", "maxLength": 40 },
+        "studentName": { "type": "string", "maxLength": 160 },
+        "violationTypeId": { "type": "string", "maxLength": 128 },
+        "violationTypeName": { "type": "string", "maxLength": 140 },
+        "count": { "type": "number" },
+        "pointsPerUnit": { "type": "number" },
+        "totalPoints": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 400 },
+        "recordedByUid": { "type": "string", "maxLength": 128 },
+        "recordedByName": { "type": "string", "maxLength": 120 },
+        "source": { "type": "string", "enum": ["manual", "excel_import"] },
+        "needsConfirmation": { "type": "boolean" },
+        "rawText": { "type": "string", "maxLength": 400 },
+        "includedInDayTotal": { "type": "boolean" },
+        "deleted": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["date", "weekId", "session", "grade", "classId", "className", "studentName", "violationTypeName", "count", "pointsPerUnit", "totalPoints", "recordedByUid"]
+    },
+    "LessonRecord": {
+      "title": "LessonRecord",
+      "description": "Sổ đầu bài theo lớp và ngày",
+      "type": "object",
+      "properties": {
+        "date": { "type": "string", "maxLength": 20 },
+        "weekId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "classId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "className": { "type": "string", "maxLength": 20 },
+        "grade": { "type": "string", "enum": ["10", "11", "12"] },
+        "countA": { "type": "number" },
+        "countB": { "type": "number" },
+        "countC": { "type": "number" },
+        "countD": { "type": "number" },
+        "totalPenalty": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 400 },
+        "recordedByUid": { "type": "string", "maxLength": 128 },
+        "deleted": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["date", "weekId", "classId", "className", "grade", "countA", "countB", "countC", "countD", "totalPenalty", "recordedByUid"]
+    },
+    "CleaningRecord": {
+      "title": "CleaningRecord",
+      "description": "Kiểm tra vệ sinh phòng học, hành lang, cuối tuần và bồn hoa",
+      "type": "object",
+      "properties": {
+        "date": { "type": "string", "maxLength": 20 },
+        "weekId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "classId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "className": { "type": "string", "maxLength": 20 },
+        "grade": { "type": "string", "enum": ["10", "11", "12"] },
+        "category": { "type": "string", "enum": ["classroom", "hallway", "weekend_cleaning", "flowerbed", "assigned_area", "campus_landscape"] },
+        "status": { "type": "string", "enum": ["ensured", "not_ensured", "not_checked"] },
+        "points": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 400 },
+        "evidenceNote": { "type": "string", "maxLength": 300 },
+        "inspectorName": { "type": "string", "maxLength": 120 },
+        "recordedByUid": { "type": "string", "maxLength": 128 },
+        "deleted": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["date", "weekId", "classId", "className", "grade", "category", "status", "points", "recordedByUid"]
+    },
+    "Activity": {
+      "title": "Activity",
+      "description": "Phong trào và hội thi của trường và Đoàn thanh niên",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "maxLength": 200 },
+        "organizer": { "type": "string", "enum": ["school", "youth_union", "commune_union", "coordinated"] },
+        "organizerLabel": { "type": "string", "maxLength": 120 },
+        "startDate": { "type": "string", "maxLength": 20 },
+        "deadline": { "type": "string", "maxLength": 20 },
+        "weekId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "minParticipationRate": { "type": "number" },
+        "rewardPoints": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 500 },
+        "deleted": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "organizer", "startDate", "deadline", "weekId", "minParticipationRate", "rewardPoints"]
+    },
+    "ActivityParticipation": {
+      "title": "ActivityParticipation",
+      "description": "Kết quả tham gia phong trào của từng lớp",
+      "type": "object",
+      "properties": {
+        "activityId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "weekId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "classId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "className": { "type": "string", "maxLength": 20 },
+        "grade": { "type": "string", "enum": ["10", "11", "12"] },
+        "participated": { "type": "boolean" },
+        "studentCount": { "type": "number" },
+        "classSize": { "type": "number" },
+        "participationRate": { "type": "number" },
+        "result": { "type": "string", "maxLength": 120 },
+        "achievement": { "type": "string", "maxLength": 120 },
+        "points": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 300 },
+        "deleted": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["activityId", "weekId", "classId", "className", "grade", "participated", "studentCount", "participationRate", "points"]
+    },
+    "WeeklyTheme": {
+      "title": "WeeklyTheme",
+      "description": "Chủ điểm thi đua tuần",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "maxLength": 160 },
+        "description": { "type": "string", "maxLength": 500 },
+        "conditionSummary": { "type": "string", "maxLength": 300 },
+        "bonusPoints": { "type": "number" },
+        "weekId": { "type": "string", "maxLength": 128 },
+        "evaluationMode": { "type": "string", "enum": ["auto", "manual"] },
+        "ruleCode": { "type": "string", "maxLength": 60 },
+        "maxExcusedAbsences": { "type": "number" },
+        "deleted": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "description", "bonusPoints", "evaluationMode"]
+    },
+    "BonusRecord": {
+      "title": "BonusRecord",
+      "description": "Điểm cộng/trừ lao động tình nguyện, chủ điểm thủ công hoặc điều chỉnh khác",
+      "type": "object",
+      "properties": {
+        "weekId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "classId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "className": { "type": "string", "maxLength": 20 },
+        "grade": { "type": "string", "enum": ["10", "11", "12"] },
+        "category": { "type": "string", "enum": ["volunteer", "theme", "other", "daily_adjustment"] },
+        "date": { "type": "string", "maxLength": 20 },
+        "points": { "type": "number" },
+        "reason": { "type": "string", "maxLength": 300 },
+        "recordedByUid": { "type": "string", "maxLength": 128 },
+        "deleted": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["weekId", "classId", "className", "grade", "category", "points", "reason", "recordedByUid"]
+    },
+    "WeeklyResult": {
+      "title": "WeeklyResult",
+      "description": "Kết quả tổng hợp thi đua tuần của một lớp (không chứa thông tin cá nhân học sinh)",
+      "type": "object",
+      "properties": {
+        "weekId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "weekNumber": { "type": "number" },
+        "classId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "className": { "type": "string", "maxLength": 20 },
+        "grade": { "type": "string", "enum": ["10", "11", "12"] },
+        "studentCount": { "type": "number" },
+        "startScore": { "type": "number" },
+        "dayScores": { "type": "object" },
+        "dailyViolationTotal": { "type": "number" },
+        "lessonPenalty": { "type": "number" },
+        "weekendCleaningScore": { "type": "number" },
+        "flowerbedScore": { "type": "number" },
+        "volunteerScore": { "type": "number" },
+        "movementScore": { "type": "number" },
+        "themeScore": { "type": "number" },
+        "otherScore": { "type": "number" },
+        "totalScore": { "type": "number" },
+        "rank": { "type": "number" },
+        "isTopOfGrade": { "type": "boolean" },
+        "needsLaborPenalty": { "type": "boolean" },
+        "published": { "type": "boolean" },
+        "isHistoricalSnapshot": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["weekId", "weekNumber", "classId", "className", "grade", "startScore", "totalScore", "rank", "published"]
+    },
+    "ImportLog": {
+      "title": "ImportLog",
+      "description": "Nhật ký nhập dữ liệu từ Excel",
+      "type": "object",
+      "properties": {
+        "fileName": { "type": "string", "maxLength": 200 },
+        "importType": { "type": "string", "enum": ["students", "historical_scores"] },
+        "sheetNames": { "type": "array" },
+        "importedCount": { "type": "number" },
+        "skippedDuplicates": { "type": "number" },
+        "pendingConfirmationCount": { "type": "number" },
+        "importedByUid": { "type": "string", "maxLength": 128 },
+        "importedByName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["fileName", "importType", "importedCount", "importedByUid"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Nhật ký thao tác thêm, sửa, xóa dữ liệu",
+      "type": "object",
+      "properties": {
+        "action": { "type": "string", "enum": ["create", "update", "delete", "restore", "finalize", "publish", "import", "backup"] },
+        "collectionName": { "type": "string", "maxLength": 60 },
+        "documentId": { "type": "string", "maxLength": 128 },
+        "summary": { "type": "string", "maxLength": 300 },
+        "beforeData": { "type": "object" },
+        "afterData": { "type": "object" },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorEmail": { "type": "string", "maxLength": 160 },
+        "actorName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["action", "collectionName", "documentId", "summary", "actorUid"]
+    },
+    "TeacherFeedback": {
+      "title": "TeacherFeedback",
+      "description": "Phản hồi của giáo viên chủ nhiệm khi phát hiện dữ liệu chưa chính xác",
+      "type": "object",
+      "properties": {
+        "classId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "className": { "type": "string", "maxLength": 20 },
+        "weekId": { "type": "string", "maxLength": 128 },
+        "message": { "type": "string", "maxLength": 800 },
+        "status": { "type": "string", "enum": ["pending", "resolved", "rejected"] },
+        "adminReply": { "type": "string", "maxLength": 500 },
+        "senderUid": { "type": "string", "maxLength": 128 },
+        "senderEmail": { "type": "string", "maxLength": 160 },
+        "senderName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["classId", "className", "message", "status", "senderUid"]
+    }
+  },
+  "firestore": {
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/SettingPublic" },
+      "description": "Cấu hình công khai và thông báo hệ thống"
+    },
+    "/school_years/{yearId}": {
+      "schema": { "$ref": "#/entities/SchoolYear" },
+      "description": "Danh sách năm học"
+    },
+    "/classes/{classId}": {
+      "schema": { "$ref": "#/entities/SchoolClass" },
+      "description": "31 lớp học của trường THPT Vĩnh Thạnh"
+    },
+    "/students/{studentId}": {
+      "schema": { "$ref": "#/entities/Student" },
+      "description": "Danh sách học sinh (chỉ Admin và GVCN lớp đó được xem)"
+    },
+    "/teachers/{teacherId}": {
+      "schema": { "$ref": "#/entities/Teacher" },
+      "description": "Danh sách giáo viên chủ nhiệm"
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "Tài khoản người dùng và phân quyền"
+    },
+    "/staff_invites/{inviteId}": {
+      "schema": { "$ref": "#/entities/StaffInvite" },
+      "description": "Cấp quyền trước theo email cho giáo viên/quản trị viên"
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminMarker" },
+      "description": "Danh sách UID có quyền quản trị viên"
+    },
+    "/weeks/{weekId}": {
+      "schema": { "$ref": "#/entities/CompetitionWeek" },
+      "description": "Danh sách tuần thi đua (T6 tuần trước đến T5 tuần sau)"
+    },
+    "/violation_types/{typeId}": {
+      "schema": { "$ref": "#/entities/ViolationType" },
+      "description": "Danh mục lỗi vi phạm"
+    },
+    "/violations/{violationId}": {
+      "schema": { "$ref": "#/entities/ViolationRecord" },
+      "description": "Dữ liệu vi phạm hằng ngày (riêng tư, tách khỏi công khai)"
+    },
+    "/lesson_records/{recordId}": {
+      "schema": { "$ref": "#/entities/LessonRecord" },
+      "description": "Dữ liệu sổ đầu bài theo ngày và lớp"
+    },
+    "/cleaning_records/{recordId}": {
+      "schema": { "$ref": "#/entities/CleaningRecord" },
+      "description": "Dữ liệu kiểm tra vệ sinh, bồn hoa"
+    },
+    "/activities/{activityId}": {
+      "schema": { "$ref": "#/entities/Activity" },
+      "description": "Danh mục phong trào và hội thi"
+    },
+    "/activity_participation/{participationId}": {
+      "schema": { "$ref": "#/entities/ActivityParticipation" },
+      "description": "Chi tiết tham gia phong trào của từng lớp"
+    },
+    "/weekly_themes/{themeId}": {
+      "schema": { "$ref": "#/entities/WeeklyTheme" },
+      "description": "Chủ điểm thi đua tuần"
+    },
+    "/bonus_records/{bonusId}": {
+      "schema": { "$ref": "#/entities/BonusRecord" },
+      "description": "Lao động tình nguyện, chủ điểm thủ công, điều chỉnh khác"
+    },
+    "/weekly_results/{resultId}": {
+      "schema": { "$ref": "#/entities/WeeklyResult" },
+      "description": "Bảng điểm tổng hợp thi đua tuần theo lớp (không có tên học sinh)"
+    },
+    "/import_logs/{logId}": {
+      "schema": { "$ref": "#/entities/ImportLog" },
+      "description": "Nhật ký nhập Excel"
+    },
+    "/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Nhật ký thao tác dữ liệu"
+    },
+    "/teacher_feedbacks/{feedbackId}": {
+      "schema": { "$ref": "#/entities/TeacherFeedback" },
+      "description": "Phản hồi dữ liệu từ giáo viên chủ nhiệm"
+    }
+  }
+}

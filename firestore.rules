@@ -1,0 +1,615 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Startup connection check document
+    match /test/connection {
+      allow get: if true;
+    }
+
+    // --- Primitive Helpers ---
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function emailToKey(email) {
+      return email.lower().replace('[^a-z0-9]', '_');
+    }
+
+    function isBootstrapAdmin() {
+      return isVerified() && request.auth.token.email == 'th_dien.c3vinhthanh@cantho.edu.vn';
+    }
+
+    function userDocExists() {
+      return isVerified() && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function userDocData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isAdmin() {
+      return isBootstrapAdmin() ||
+        (isVerified() && exists(/databases/$(database)/documents/admins/$(request.auth.uid))) ||
+        (userDocExists() && userDocData().role == 'admin' && userDocData().active == true);
+    }
+
+    function isGvcn() {
+      return userDocExists() && userDocData().role == 'gvcn' && userDocData().active == true;
+    }
+
+    function hasClassAccess(classId) {
+      return isGvcn() && (classId in userDocData().assignedClassIds);
+    }
+
+    function isBoundedString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidGrade(grade) {
+      return grade in ['10', '11', '12'];
+    }
+
+    function isBoundedStringList(arr, maxLen) {
+      return arr is list && arr.size() <= maxLen && (arr.size() == 0 || arr[0] is string);
+    }
+
+    // --- Validation Blueprints ---
+    function isValidSetting(data) {
+      return data.keys().hasAll(['schoolName', 'managingUnit', 'systemTitle', 'currentSchoolYearId', 'defaultStartScore', 'warningThreshold']) &&
+        data.keys().hasOnly(['schoolName', 'managingUnit', 'systemTitle', 'currentSchoolYearId', 'currentSchoolYearLabel', 'activeWeekId', 'logoDataUrl', 'defaultStartScore', 'warningThreshold', 'announcements', 'updatedAt']) &&
+        isBoundedString(data.schoolName, 1, 160) &&
+        isBoundedString(data.managingUnit, 1, 160) &&
+        isBoundedString(data.systemTitle, 1, 200) &&
+        isValidId(data.currentSchoolYearId) &&
+        data.defaultStartScore is number &&
+        data.warningThreshold is number &&
+        (!('currentSchoolYearLabel' in data) || isBoundedString(data.currentSchoolYearLabel, 0, 40)) &&
+        (!('activeWeekId' in data) || isBoundedString(data.activeWeekId, 0, 128)) &&
+        (!('logoDataUrl' in data) || isBoundedString(data.logoDataUrl, 0, 350000)) &&
+        (!('announcements' in data) || (data.announcements is list && data.announcements.size() <= 50)) &&
+        (!('updatedAt' in data) || isBoundedString(data.updatedAt, 0, 50));
+    }
+
+    function isValidSchoolYear(data) {
+      return data.keys().hasAll(['name', 'isActive']) &&
+        data.keys().hasOnly(['name', 'startDate', 'endDate', 'isActive', 'createdAt']) &&
+        isBoundedString(data.name, 1, 60) &&
+        data.isActive is bool &&
+        (!('startDate' in data) || isBoundedString(data.startDate, 0, 20)) &&
+        (!('endDate' in data) || isBoundedString(data.endDate, 0, 20)) &&
+        (!('createdAt' in data) || isBoundedString(data.createdAt, 0, 50));
+    }
+
+    function isValidSchoolClass(data) {
+      return data.keys().hasAll(['name', 'grade', 'studentCount', 'active', 'schoolYearId']) &&
+        data.keys().hasOnly(['name', 'grade', 'studentCount', 'homeroomTeacherName', 'homeroomTeacherId', 'active', 'schoolYearId', 'order', 'updatedAt']) &&
+        isBoundedString(data.name, 1, 20) &&
+        isValidGrade(data.grade) &&
+        data.studentCount is number && data.studentCount >= 0 && data.studentCount <= 200 &&
+        data.active is bool &&
+        isValidId(data.schoolYearId) &&
+        (!('homeroomTeacherName' in data) || isBoundedString(data.homeroomTeacherName, 0, 120)) &&
+        (!('homeroomTeacherId' in data) || isBoundedString(data.homeroomTeacherId, 0, 128)) &&
+        (!('order' in data) || data.order is number) &&
+        (!('updatedAt' in data) || isBoundedString(data.updatedAt, 0, 50));
+    }
+
+    function isValidStudent(data) {
+      return data.keys().hasAll(['studentCode', 'fullName', 'normalizedName', 'classId', 'className', 'grade', 'status', 'schoolYearId']) &&
+        data.keys().hasOnly(['studentCode', 'fullName', 'normalizedName', 'dateOfBirth', 'classId', 'className', 'grade', 'status', 'schoolYearId', 'deleted', 'createdAt', 'updatedAt']) &&
+        isBoundedString(data.studentCode, 1, 40) &&
+        isBoundedString(data.fullName, 1, 120) &&
+        isBoundedString(data.normalizedName, 1, 120) &&
+        (!('dateOfBirth' in data) || isBoundedString(data.dateOfBirth, 0, 20)) &&
+        isValidId(data.classId) &&
+        isBoundedString(data.className, 1, 20) &&
+        isValidGrade(data.grade) &&
+        data.status in ['active', 'transferred', 'dropped'] &&
+        isValidId(data.schoolYearId) &&
+        (!('deleted' in data) || data.deleted is bool) &&
+        (!('createdAt' in data) || isBoundedString(data.createdAt, 0, 50)) &&
+        (!('updatedAt' in data) || isBoundedString(data.updatedAt, 0, 50));
+    }
+
+    function isValidTeacher(data) {
+      return data.keys().hasAll(['fullName', 'assignedClassIds', 'active', 'schoolYearId']) &&
+        data.keys().hasOnly(['fullName', 'email', 'assignedClassIds', 'active', 'schoolYearId', 'updatedAt']) &&
+        isBoundedString(data.fullName, 1, 120) &&
+        isBoundedStringList(data.assignedClassIds, 35) &&
+        data.active is bool &&
+        isValidId(data.schoolYearId) &&
+        (!('email' in data) || isBoundedString(data.email, 0, 160)) &&
+        (!('updatedAt' in data) || isBoundedString(data.updatedAt, 0, 50));
+    }
+
+    function isValidUserAccount(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'assignedClassIds', 'active']) &&
+        data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'assignedClassIds', 'active', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        isBoundedString(data.email, 3, 160) &&
+        isBoundedString(data.displayName, 1, 120) &&
+        data.role in ['admin', 'gvcn'] &&
+        isBoundedStringList(data.assignedClassIds, 35) &&
+        data.active is bool &&
+        (!('createdAt' in data) || isBoundedString(data.createdAt, 0, 50)) &&
+        (!('updatedAt' in data) || isBoundedString(data.updatedAt, 0, 50));
+    }
+
+    function isValidStaffInvite(data) {
+      return data.keys().hasAll(['email', 'displayName', 'role', 'assignedClassIds', 'active']) &&
+        data.keys().hasOnly(['email', 'displayName', 'role', 'assignedClassIds', 'active', 'updatedAt']) &&
+        isBoundedString(data.email, 3, 160) &&
+        isBoundedString(data.displayName, 1, 120) &&
+        data.role in ['admin', 'gvcn'] &&
+        isBoundedStringList(data.assignedClassIds, 35) &&
+        data.active is bool &&
+        (!('updatedAt' in data) || isBoundedString(data.updatedAt, 0, 50));
+    }
+
+    function isValidAdminMarker(data) {
+      return data.keys().hasAll(['uid', 'email']) &&
+        data.keys().hasOnly(['uid', 'email', 'displayName', 'createdAt']) &&
+        isValidId(data.uid) &&
+        isBoundedString(data.email, 3, 160) &&
+        (!('displayName' in data) || isBoundedString(data.displayName, 0, 120)) &&
+        (!('createdAt' in data) || isBoundedString(data.createdAt, 0, 50));
+    }
+
+    function isValidWeek(data) {
+      return data.keys().hasAll(['weekNumber', 'name', 'schoolYearId', 'startDate', 'endDate', 'activeDays', 'startScore', 'status', 'published']) &&
+        data.keys().hasOnly(['weekNumber', 'name', 'schoolYearId', 'startDate', 'endDate', 'activeDays', 'holidays', 'startScore', 'themeId', 'themeName', 'status', 'published', 'isHistorical', 'laborPenaltyEnabled', 'laborPenaltyThreshold', 'requireLastPlaceLaborIfNoneBelow', 'cleaningPointsEnsured', 'cleaningPointsNotEnsured', 'flowerbedPointsEnsured', 'flowerbedPointsNotEnsured', 'tieWinnerOverrides', 'lastPlaceOverrides', 'notes', 'updatedAt']) &&
+        data.weekNumber is number && data.weekNumber >= 1 && data.weekNumber <= 60 &&
+        isBoundedString(data.name, 1, 100) &&
+        isValidId(data.schoolYearId) &&
+        isBoundedString(data.startDate, 8, 20) &&
+        isBoundedString(data.endDate, 8, 20) &&
+        isBoundedStringList(data.activeDays, 10) &&
+        data.startScore is number &&
+        data.status in ['not_started', 'in_progress', 'finalized'] &&
+        data.published is bool &&
+        (!('holidays' in data) || isBoundedStringList(data.holidays, 10)) &&
+        (!('themeId' in data) || isBoundedString(data.themeId, 0, 128)) &&
+        (!('themeName' in data) || isBoundedString(data.themeName, 0, 200)) &&
+        (!('isHistorical' in data) || data.isHistorical is bool) &&
+        (!('laborPenaltyEnabled' in data) || data.laborPenaltyEnabled is bool) &&
+        (!('laborPenaltyThreshold' in data) || data.laborPenaltyThreshold is number) &&
+        (!('requireLastPlaceLaborIfNoneBelow' in data) || data.requireLastPlaceLaborIfNoneBelow is bool) &&
+        (!('cleaningPointsEnsured' in data) || data.cleaningPointsEnsured is number) &&
+        (!('cleaningPointsNotEnsured' in data) || data.cleaningPointsNotEnsured is number) &&
+        (!('flowerbedPointsEnsured' in data) || data.flowerbedPointsEnsured is number) &&
+        (!('flowerbedPointsNotEnsured' in data) || data.flowerbedPointsNotEnsured is number) &&
+        (!('tieWinnerOverrides' in data) || data.tieWinnerOverrides is map) &&
+        (!('lastPlaceOverrides' in data) || data.lastPlaceOverrides is map) &&
+        (!('notes' in data) || isBoundedString(data.notes, 0, 500)) &&
+        (!('updatedAt' in data) || isBoundedString(data.updatedAt, 0, 50));
+    }
+
+    function isValidViolationType(data) {
+      return data.keys().hasAll(['code', 'name', 'defaultPoints', 'active']) &&
+        data.keys().hasOnly(['code', 'name', 'defaultPoints', 'pointsOptions', 'isAbsenceExcused', 'isAbsenceUnexcused', 'isLate', 'active', 'order']) &&
+        isBoundedString(data.code, 1, 40) &&
+        isBoundedString(data.name, 1, 140) &&
+        data.defaultPoints is number &&
+        data.active is bool &&
+        (!('pointsOptions' in data) || (data.pointsOptions is list && data.pointsOptions.size() <= 10)) &&
+        (!('isAbsenceExcused' in data) || data.isAbsenceExcused is bool) &&
+        (!('isAbsenceUnexcused' in data) || data.isAbsenceUnexcused is bool) &&
+        (!('isLate' in data) || data.isLate is bool) &&
+        (!('order' in data) || data.order is number);
+    }
+
+    function isValidViolation(data) {
+      return data.keys().hasAll(['date', 'weekId', 'session', 'grade', 'classId', 'className', 'studentName', 'violationTypeName', 'count', 'pointsPerUnit', 'totalPoints', 'recordedByUid']) &&
+        data.keys().hasOnly(['date', 'weekId', 'session', 'grade', 'classId', 'className', 'studentId', 'studentCode', 'studentName', 'violationTypeId', 'violationTypeName', 'count', 'pointsPerUnit', 'totalPoints', 'notes', 'recordedByUid', 'recordedByName', 'source', 'needsConfirmation', 'rawText', 'includedInDayTotal', 'deleted', 'createdAt', 'updatedAt']) &&
+        isBoundedString(data.date, 8, 20) &&
+        isValidId(data.weekId) &&
+        data.session in ['morning', 'afternoon'] &&
+        isValidGrade(data.grade) &&
+        isValidId(data.classId) &&
+        isBoundedString(data.className, 1, 20) &&
+        isBoundedString(data.studentName, 1, 160) &&
+        isBoundedString(data.violationTypeName, 1, 140) &&
+        data.count is number && data.count >= 1 && data.count <= 50 &&
+        data.pointsPerUnit is number &&
+        data.totalPoints is number &&
+        isBoundedString(data.recordedByUid, 1, 128) &&
+        (!('studentId' in data) || isBoundedString(data.studentId, 0, 128)) &&
+        (!('studentCode' in data) || isBoundedString(data.studentCode, 0, 40)) &&
+        (!('violationTypeId' in data) || isBoundedString(data.violationTypeId, 0, 128)) &&
+        (!('notes' in data) || isBoundedString(data.notes, 0, 400)) &&
+        (!('recordedByName' in data) || isBoundedString(data.recordedByName, 0, 120)) &&
+        (!('source' in data) || data.source in ['manual', 'excel_import']) &&
+        (!('needsConfirmation' in data) || data.needsConfirmation is bool) &&
+        (!('rawText' in data) || isBoundedString(data.rawText, 0, 400)) &&
+        (!('includedInDayTotal' in data) || data.includedInDayTotal is bool) &&
+        (!('deleted' in data) || data.deleted is bool) &&
+        (!('createdAt' in data) || isBoundedString(data.createdAt, 0, 50)) &&
+        (!('updatedAt' in data) || isBoundedString(data.updatedAt, 0, 50));
+    }
+
+    function isValidLessonRecord(data) {
+      return data.keys().hasAll(['date', 'weekId', 'classId', 'className', 'grade', 'countA', 'countB', 'countC', 'countD', 'totalPenalty', 'recordedByUid']) &&
+        data.keys().hasOnly(['date', 'weekId', 'classId', 'className', 'grade', 'countA', 'countB', 'countC', 'countD', 'totalPenalty', 'notes', 'recordedByUid', 'deleted', 'updatedAt']) &&
+        isBoundedString(data.date, 8, 20) &&
+        isValidId(data.weekId) &&
+        isValidId(data.classId) &&
+        isBoundedString(data.className, 1, 20) &&
+        isValidGrade(data.grade) &&
+        data.countA is number && data.countA >= 0 && data.countA <= 30 &&
+        data.countB is number && data.countB >= 0 && data.countB <= 30 &&
+        data.countC is number && data.countC >= 0 && data.countC <= 30 &&
+        data.countD is number && data.countD >= 0 && data.countD <= 30 &&
+        data.totalPenalty is number &&
+        isBoundedString(data.recordedByUid, 1, 128) &&
+        (!('notes' in data) || isBoundedString(data.notes, 0, 400)) &&
+        (!('deleted' in data) || data.deleted is bool) &&
+        (!('updatedAt' in data) || isBoundedString(data.updatedAt, 0, 50));
+    }
+
+    function isValidCleaningRecord(data) {
+      return data.keys().hasAll(['date', 'weekId', 'classId', 'className', 'grade', 'category', 'status', 'points', 'recordedByUid']) &&
+        data.keys().hasOnly(['date', 'weekId', 'classId', 'className', 'grade', 'category', 'status', 'points', 'notes', 'evidenceNote', 'inspectorName', 'recordedByUid', 'deleted', 'updatedAt']) &&
+        isBoundedString(data.date, 8, 20) &&
+        isValidId(data.weekId) &&
+        isValidId(data.classId) &&
+        isBoundedString(data.className, 1, 20) &&
+        isValidGrade(data.grade) &&
+        data.category in ['classroom', 'hallway', 'weekend_cleaning', 'flowerbed', 'assigned_area', 'campus_landscape'] &&
+        data.status in ['ensured', 'not_ensured', 'not_checked'] &&
+        data.points is number &&
+        isBoundedString(data.recordedByUid, 1, 128) &&
+        (!('notes' in data) || isBoundedString(data.notes, 0, 400)) &&
+        (!('evidenceNote' in data) || isBoundedString(data.evidenceNote, 0, 300)) &&
+        (!('inspectorName' in data) || isBoundedString(data.inspectorName, 0, 120)) &&
+        (!('deleted' in data) || data.deleted is bool) &&
+        (!('updatedAt' in data) || isBoundedString(data.updatedAt, 0, 50));
+    }
+
+    function isValidActivity(data) {
+      return data.keys().hasAll(['name', 'organizer', 'startDate', 'deadline', 'weekId', 'minParticipationRate', 'rewardPoints']) &&
+        data.keys().hasOnly(['name', 'organizer', 'organizerLabel', 'startDate', 'deadline', 'weekId', 'minParticipationRate', 'rewardPoints', 'notes', 'deleted', 'updatedAt']) &&
+        isBoundedString(data.name, 1, 200) &&
+        data.organizer in ['school', 'youth_union', 'commune_union', 'coordinated'] &&
+        isBoundedString(data.startDate, 8, 20) &&
+        isBoundedString(data.deadline, 8, 20) &&
+        isValidId(data.weekId) &&
+        data.minParticipationRate is number && data.minParticipationRate >= 0 && data.minParticipationRate <= 100 &&
+        data.rewardPoints is number &&
+        (!('organizerLabel' in data) || isBoundedString(data.organizerLabel, 0, 120)) &&
+        (!('notes' in data) || isBoundedString(data.notes, 0, 500)) &&
+        (!('deleted' in data) || data.deleted is bool) &&
+        (!('updatedAt' in data) || isBoundedString(data.updatedAt, 0, 50));
+    }
+
+    function isValidActivityParticipation(data) {
+      return data.keys().hasAll(['activityId', 'weekId', 'classId', 'className', 'grade', 'participated', 'studentCount', 'participationRate', 'points']) &&
+        data.keys().hasOnly(['activityId', 'weekId', 'classId', 'className', 'grade', 'participated', 'studentCount', 'classSize', 'participationRate', 'result', 'achievement', 'points', 'notes', 'deleted', 'updatedAt']) &&
+        isValidId(data.activityId) &&
+        isValidId(data.weekId) &&
+        isValidId(data.classId) &&
+        isBoundedString(data.className, 1, 20) &&
+        isValidGrade(data.grade) &&
+        data.participated is bool &&
+        data.studentCount is number && data.studentCount >= 0 &&
+        data.participationRate is number && data.participationRate >= 0 && data.participationRate <= 100 &&
+        data.points is number &&
+        (!('classSize' in data) || data.classSize is number) &&
+        (!('result' in data) || isBoundedString(data.result, 0, 120)) &&
+        (!('achievement' in data) || isBoundedString(data.achievement, 0, 120)) &&
+        (!('notes' in data) || isBoundedString(data.notes, 0, 300)) &&
+        (!('deleted' in data) || data.deleted is bool) &&
+        (!('updatedAt' in data) || isBoundedString(data.updatedAt, 0, 50));
+    }
+
+    function isValidWeeklyTheme(data) {
+      return data.keys().hasAll(['title', 'description', 'bonusPoints', 'evaluationMode']) &&
+        data.keys().hasOnly(['title', 'description', 'conditionSummary', 'bonusPoints', 'weekId', 'evaluationMode', 'ruleCode', 'maxExcusedAbsences', 'deleted', 'updatedAt']) &&
+        isBoundedString(data.title, 1, 160) &&
+        isBoundedString(data.description, 1, 500) &&
+        data.bonusPoints is number &&
+        data.evaluationMode in ['auto', 'manual'] &&
+        (!('conditionSummary' in data) || isBoundedString(data.conditionSummary, 0, 300)) &&
+        (!('weekId' in data) || isBoundedString(data.weekId, 0, 128)) &&
+        (!('ruleCode' in data) || isBoundedString(data.ruleCode, 0, 60)) &&
+        (!('maxExcusedAbsences' in data) || data.maxExcusedAbsences is number) &&
+        (!('deleted' in data) || data.deleted is bool) &&
+        (!('updatedAt' in data) || isBoundedString(data.updatedAt, 0, 50));
+    }
+
+    function isValidBonusRecord(data) {
+      return data.keys().hasAll(['weekId', 'classId', 'className', 'grade', 'category', 'points', 'reason', 'recordedByUid']) &&
+        data.keys().hasOnly(['weekId', 'classId', 'className', 'grade', 'category', 'date', 'points', 'reason', 'recordedByUid', 'deleted', 'updatedAt']) &&
+        isValidId(data.weekId) &&
+        isValidId(data.classId) &&
+        isBoundedString(data.className, 1, 20) &&
+        isValidGrade(data.grade) &&
+        data.category in ['volunteer', 'theme', 'other', 'daily_adjustment'] &&
+        data.points is number &&
+        isBoundedString(data.reason, 1, 300) &&
+        isBoundedString(data.recordedByUid, 1, 128) &&
+        (!('date' in data) || isBoundedString(data.date, 0, 20)) &&
+        (!('deleted' in data) || data.deleted is bool) &&
+        (!('updatedAt' in data) || isBoundedString(data.updatedAt, 0, 50));
+    }
+
+    function isValidWeeklyResult(data) {
+      return data.keys().hasAll(['weekId', 'weekNumber', 'classId', 'className', 'grade', 'startScore', 'totalScore', 'rank', 'published']) &&
+        data.keys().hasOnly(['weekId', 'weekNumber', 'classId', 'className', 'grade', 'studentCount', 'startScore', 'dayScores', 'dailyViolationTotal', 'lessonPenalty', 'weekendCleaningScore', 'flowerbedScore', 'volunteerScore', 'movementScore', 'themeScore', 'otherScore', 'totalScore', 'rank', 'isTopOfGrade', 'needsLaborPenalty', 'published', 'isHistoricalSnapshot', 'updatedAt']) &&
+        isValidId(data.weekId) &&
+        data.weekNumber is number &&
+        isValidId(data.classId) &&
+        isBoundedString(data.className, 1, 20) &&
+        isValidGrade(data.grade) &&
+        data.startScore is number &&
+        data.totalScore is number &&
+        data.rank is number &&
+        data.published is bool &&
+        (!('studentCount' in data) || data.studentCount is number) &&
+        (!('dayScores' in data) || data.dayScores is map) &&
+        (!('dailyViolationTotal' in data) || data.dailyViolationTotal is number) &&
+        (!('lessonPenalty' in data) || data.lessonPenalty is number) &&
+        (!('weekendCleaningScore' in data) || data.weekendCleaningScore is number) &&
+        (!('flowerbedScore' in data) || data.flowerbedScore is number) &&
+        (!('volunteerScore' in data) || data.volunteerScore is number) &&
+        (!('movementScore' in data) || data.movementScore is number) &&
+        (!('themeScore' in data) || data.themeScore is number) &&
+        (!('otherScore' in data) || data.otherScore is number) &&
+        (!('isTopOfGrade' in data) || data.isTopOfGrade is bool) &&
+        (!('needsLaborPenalty' in data) || data.needsLaborPenalty is bool) &&
+        (!('isHistoricalSnapshot' in data) || data.isHistoricalSnapshot is bool) &&
+        (!('updatedAt' in data) || isBoundedString(data.updatedAt, 0, 50));
+    }
+
+    function isValidImportLog(data) {
+      return data.keys().hasAll(['fileName', 'importType', 'importedCount', 'importedByUid']) &&
+        data.keys().hasOnly(['fileName', 'importType', 'sheetNames', 'importedCount', 'skippedDuplicates', 'pendingConfirmationCount', 'importedByUid', 'importedByName', 'createdAt']) &&
+        isBoundedString(data.fileName, 1, 200) &&
+        data.importType in ['students', 'historical_scores'] &&
+        data.importedCount is number &&
+        isBoundedString(data.importedByUid, 1, 128) &&
+        (!('sheetNames' in data) || isBoundedStringList(data.sheetNames, 40)) &&
+        (!('skippedDuplicates' in data) || data.skippedDuplicates is number) &&
+        (!('pendingConfirmationCount' in data) || data.pendingConfirmationCount is number) &&
+        (!('importedByName' in data) || isBoundedString(data.importedByName, 0, 120)) &&
+        (!('createdAt' in data) || isBoundedString(data.createdAt, 0, 50));
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['action', 'collectionName', 'documentId', 'summary', 'actorUid']) &&
+        data.keys().hasOnly(['action', 'collectionName', 'documentId', 'summary', 'beforeData', 'afterData', 'actorUid', 'actorEmail', 'actorName', 'createdAt']) &&
+        data.action in ['create', 'update', 'delete', 'restore', 'finalize', 'publish', 'import', 'backup'] &&
+        isBoundedString(data.collectionName, 1, 60) &&
+        isBoundedString(data.documentId, 1, 128) &&
+        isBoundedString(data.summary, 1, 300) &&
+        isBoundedString(data.actorUid, 1, 128) &&
+        (!('beforeData' in data) || data.beforeData is map) &&
+        (!('afterData' in data) || data.afterData is map) &&
+        (!('actorEmail' in data) || isBoundedString(data.actorEmail, 0, 160)) &&
+        (!('actorName' in data) || isBoundedString(data.actorName, 0, 120)) &&
+        (!('createdAt' in data) || isBoundedString(data.createdAt, 0, 50));
+    }
+
+    function isValidTeacherFeedback(data) {
+      return data.keys().hasAll(['classId', 'className', 'message', 'status', 'senderUid']) &&
+        data.keys().hasOnly(['classId', 'className', 'weekId', 'message', 'status', 'adminReply', 'senderUid', 'senderEmail', 'senderName', 'createdAt', 'updatedAt']) &&
+        isValidId(data.classId) &&
+        isBoundedString(data.className, 1, 20) &&
+        isBoundedString(data.message, 1, 800) &&
+        data.status in ['pending', 'resolved', 'rejected'] &&
+        isBoundedString(data.senderUid, 1, 128) &&
+        (!('weekId' in data) || isBoundedString(data.weekId, 0, 128)) &&
+        (!('adminReply' in data) || isBoundedString(data.adminReply, 0, 500)) &&
+        (!('senderEmail' in data) || isBoundedString(data.senderEmail, 0, 160)) &&
+        (!('senderName' in data) || isBoundedString(data.senderName, 0, 120)) &&
+        (!('createdAt' in data) || isBoundedString(data.createdAt, 0, 50)) &&
+        (!('updatedAt' in data) || isBoundedString(data.updatedAt, 0, 50));
+    }
+
+    // --- Collection Match Rules ---
+
+    // Public Config & Non-PII Metadata
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId);
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(settingId) && isValidSetting(incoming());
+      allow delete: if isAdmin() && isValidId(settingId);
+    }
+
+    match /school_years/{yearId} {
+      allow get: if isValidId(yearId);
+      allow list: if true;
+      allow create, update: if isAdmin() && isValidId(yearId) && isValidSchoolYear(incoming());
+      allow delete: if isAdmin() && isValidId(yearId);
+    }
+
+    match /classes/{classId} {
+      allow get: if isValidId(classId);
+      allow list: if true;
+      allow create, update: if isAdmin() && isValidId(classId) && isValidSchoolClass(incoming());
+      allow delete: if isAdmin() && isValidId(classId);
+    }
+
+    match /weeks/{weekId} {
+      allow get: if isValidId(weekId);
+      allow list: if true;
+      allow create, update: if isAdmin() && isValidId(weekId) && isValidWeek(incoming());
+      allow delete: if isAdmin() && isValidId(weekId);
+    }
+
+    match /weekly_themes/{themeId} {
+      allow get: if isValidId(themeId);
+      allow list: if true;
+      allow create, update: if isAdmin() && isValidId(themeId) && isValidWeeklyTheme(incoming());
+      allow delete: if isAdmin() && isValidId(themeId);
+    }
+
+    match /violation_types/{typeId} {
+      allow get: if isValidId(typeId);
+      allow list: if true;
+      allow create, update: if isAdmin() && isValidId(typeId) && isValidViolationType(incoming());
+      allow delete: if isAdmin() && isValidId(typeId);
+    }
+
+    match /activities/{activityId} {
+      allow get: if isValidId(activityId);
+      allow list: if true;
+      allow create, update: if isAdmin() && isValidId(activityId) && isValidActivity(incoming());
+      allow delete: if isAdmin() && isValidId(activityId);
+    }
+
+    // Weekly aggregate results (Public only when published == true; GVCN sees own class or published; Admin sees all)
+    match /weekly_results/{resultId} {
+      allow get: if isValidId(resultId) && (
+        existing().published == true ||
+        isAdmin() ||
+        hasClassAccess(existing().classId)
+      );
+      allow list: if existing().published == true || isAdmin() || hasClassAccess(existing().classId);
+      allow create, update: if isAdmin() && isValidId(resultId) && isValidWeeklyResult(incoming());
+      allow delete: if isAdmin() && isValidId(resultId);
+    }
+
+    // --- Strictly Protected Private Collections (Zero Public Access) ---
+
+    match /students/{studentId} {
+      allow get: if isValidId(studentId) && (isAdmin() || hasClassAccess(existing().classId));
+      allow list: if isAdmin() || hasClassAccess(existing().classId);
+      allow create: if isAdmin() && isValidId(studentId) && isValidStudent(incoming());
+      allow update: if isAdmin() && isValidId(studentId) && isValidStudent(incoming()) &&
+        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt);
+      allow delete: if isAdmin() && isValidId(studentId);
+    }
+
+    match /violations/{violationId} {
+      allow get: if isValidId(violationId) && (isAdmin() || hasClassAccess(existing().classId));
+      allow list: if isAdmin() || hasClassAccess(existing().classId);
+      allow create: if isAdmin() && isValidId(violationId) && isValidViolation(incoming());
+      allow update: if isAdmin() && isValidId(violationId) && isValidViolation(incoming()) &&
+        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt);
+      allow delete: if isAdmin() && isValidId(violationId);
+    }
+
+    match /lesson_records/{recordId} {
+      allow get: if isValidId(recordId) && (isAdmin() || hasClassAccess(existing().classId));
+      allow list: if isAdmin() || hasClassAccess(existing().classId);
+      allow create, update: if isAdmin() && isValidId(recordId) && isValidLessonRecord(incoming());
+      allow delete: if isAdmin() && isValidId(recordId);
+    }
+
+    match /cleaning_records/{recordId} {
+      allow get: if isValidId(recordId) && (isAdmin() || hasClassAccess(existing().classId));
+      allow list: if isAdmin() || hasClassAccess(existing().classId);
+      allow create, update: if isAdmin() && isValidId(recordId) && isValidCleaningRecord(incoming());
+      allow delete: if isAdmin() && isValidId(recordId);
+    }
+
+    match /activity_participation/{participationId} {
+      allow get: if isValidId(participationId) && (isAdmin() || hasClassAccess(existing().classId));
+      allow list: if isAdmin() || hasClassAccess(existing().classId);
+      allow create, update: if isAdmin() && isValidId(participationId) && isValidActivityParticipation(incoming());
+      allow delete: if isAdmin() && isValidId(participationId);
+    }
+
+    match /bonus_records/{bonusId} {
+      allow get: if isValidId(bonusId) && (isAdmin() || hasClassAccess(existing().classId));
+      allow list: if isAdmin() || hasClassAccess(existing().classId);
+      allow create, update: if isAdmin() && isValidId(bonusId) && isValidBonusRecord(incoming());
+      allow delete: if isAdmin() && isValidId(bonusId);
+    }
+
+    match /teachers/{teacherId} {
+      allow get: if isValidId(teacherId) && (isAdmin() || (isVerified() && existing().email == request.auth.token.email));
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(teacherId) && isValidTeacher(incoming());
+      allow delete: if isAdmin() && isValidId(teacherId);
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isAdmin() || (isVerified() && request.auth.uid == userId));
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) && isValidUserAccount(incoming()) && (
+        isAdmin() ||
+        (
+          isVerified() &&
+          request.auth.uid == userId &&
+          incoming().uid == request.auth.uid &&
+          incoming().email == request.auth.token.email &&
+          exists(/databases/$(database)/documents/staff_invites/$(emailToKey(request.auth.token.email))) &&
+          get(/databases/$(database)/documents/staff_invites/$(emailToKey(request.auth.token.email))).data.active == true &&
+          incoming().role == get(/databases/$(database)/documents/staff_invites/$(emailToKey(request.auth.token.email))).data.role &&
+          incoming().assignedClassIds == get(/databases/$(database)/documents/staff_invites/$(emailToKey(request.auth.token.email))).data.assignedClassIds &&
+          incoming().active == true
+        )
+      );
+      allow update: if isAdmin() && isValidId(userId) && isValidUserAccount(incoming()) &&
+        incoming().uid == existing().uid;
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    match /staff_invites/{inviteId} {
+      allow get: if isValidId(inviteId) && (
+        isAdmin() ||
+        (isVerified() && request.auth.token.email != null && inviteId == emailToKey(request.auth.token.email))
+      );
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(inviteId) && isValidStaffInvite(incoming());
+      allow delete: if isAdmin() && isValidId(inviteId);
+    }
+
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && (isAdmin() || (isVerified() && request.auth.uid == adminId));
+      allow list: if isAdmin();
+      allow create: if isValidId(adminId) && isValidAdminMarker(incoming()) && (
+        isAdmin() ||
+        (isBootstrapAdmin() && request.auth.uid == adminId && incoming().uid == request.auth.uid)
+      );
+      allow update, delete: if isAdmin() && isValidId(adminId);
+    }
+
+    match /teacher_feedbacks/{feedbackId} {
+      allow get: if isValidId(feedbackId) && (isAdmin() || (isGvcn() && existing().senderUid == request.auth.uid));
+      allow list: if isAdmin() || (isGvcn() && existing().senderUid == request.auth.uid);
+      allow create: if isValidId(feedbackId) && isValidTeacherFeedback(incoming()) && (
+        isAdmin() ||
+        (isGvcn() && incoming().senderUid == request.auth.uid && hasClassAccess(incoming().classId) && incoming().status == 'pending')
+      );
+      allow update: if isAdmin() && isValidId(feedbackId) && isValidTeacherFeedback(incoming());
+      allow delete: if isAdmin() && isValidId(feedbackId);
+    }
+
+    match /import_logs/{logId} {
+      allow get: if isValidId(logId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(logId) && isValidImportLog(incoming());
+      allow update, delete: if false;
+    }
+
+    match /audit_logs/{logId} {
+      allow get: if isValidId(logId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(logId) && isValidAuditLog(incoming());
+      allow update, delete: if false;
+    }
+  }
+}
