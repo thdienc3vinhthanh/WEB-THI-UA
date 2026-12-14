@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   Award,
@@ -6,10 +6,13 @@ import {
   Calendar,
   CheckCircle2,
   ClipboardList,
+  GraduationCap,
+  Plus,
   School,
   TrendingDown,
   TrendingUp,
   Users,
+  X,
 } from 'lucide-react';
 import {
   Bar,
@@ -23,17 +26,24 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import { PRESET_SCHOOL_YEARS } from '../constants/schoolData';
 import { useApp } from '../contexts/AppContext';
+import { saveAndActivateSchoolYear } from '../services/firestoreService';
 import { computeClassWeeklyResult, rankWeeklyResultsByGrade } from '../services/scoring';
-import { GradeLevel } from '../types';
-import { formatDateDDMMYYYY, getTodayISO_VN } from '../utils/vietnamese';
+import { GradeLevel, SchoolYear } from '../types';
+import { formatDateDDMMYYYY, getTodayISO_VN, makeSafeId } from '../utils/vietnamese';
 
 const CHART_COLORS = ['#1d4ed8', '#0284c7', '#16a34a', '#d97706', '#dc2626', '#4f46e5'];
 
-export function DashboardPage({ onQuickNavigate }: { onQuickNavigate: (nav: 'violations' | 'weekly_summary') => void }) {
+export function DashboardPage({
+  onQuickNavigate,
+}: {
+  onQuickNavigate: (nav: 'violations' | 'weekly_summary' | 'settings') => void;
+}) {
   const {
     effectiveRole,
     settings,
+    schoolYears,
     classes,
     students,
     weeks,
@@ -44,29 +54,157 @@ export function DashboardPage({ onQuickNavigate }: { onQuickNavigate: (nav: 'vio
     participations,
     bonusRecords,
     weeklyResults,
+    showToast,
   } = useApp();
 
+  const [selectedSchoolYearId, setSelectedSchoolYearId] = useState(
+    settings.currentSchoolYearId || 'sy_2026_2027'
+  );
+  const [switchingYear, setSwitchingYear] = useState(false);
+  const [addYearModalOpen, setAddYearModalOpen] = useState(false);
+  const [newYearName, setNewYearName] = useState('');
+  const [newYearStart, setNewYearStart] = useState('');
+  const [newYearEnd, setNewYearEnd] = useState('');
+
+  useEffect(() => {
+    if (settings.currentSchoolYearId) {
+      setSelectedSchoolYearId(settings.currentSchoolYearId);
+    }
+  }, [settings.currentSchoolYearId]);
+
+  const availableSchoolYears = useMemo(() => {
+    const map = new Map<string, SchoolYear>();
+    for (const preset of PRESET_SCHOOL_YEARS) {
+      map.set(preset.id, preset);
+    }
+    for (const sy of schoolYears) {
+      map.set(sy.id, sy);
+    }
+    if (settings.currentSchoolYearId && !map.has(settings.currentSchoolYearId)) {
+      map.set(settings.currentSchoolYearId, {
+        id: settings.currentSchoolYearId,
+        name: settings.currentSchoolYearLabel || settings.currentSchoolYearId,
+        isActive: true,
+      });
+    }
+    return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
+  }, [schoolYears, settings.currentSchoolYearId, settings.currentSchoolYearLabel]);
+
+  const selectedSchoolYear =
+    availableSchoolYears.find((y) => y.id === selectedSchoolYearId) || availableSchoolYears[0];
+
   const todayISO = getTodayISO_VN();
+  const yearWeeks = useMemo(() => {
+    return weeks.filter(
+      (w) => (w.schoolYearId || settings.currentSchoolYearId) === selectedSchoolYearId
+    );
+  }, [weeks, selectedSchoolYearId, settings.currentSchoolYearId]);
+
   const activeWeek = useMemo(() => {
     return (
-      weeks.find((w) => w.id === settings.activeWeekId) ||
-      weeks.find((w) => w.status === 'in_progress') ||
-      weeks[weeks.length - 1]
+      yearWeeks.find((w) => w.id === settings.activeWeekId) ||
+      yearWeeks.find((w) => w.status === 'in_progress') ||
+      yearWeeks[yearWeeks.length - 1]
     );
-  }, [weeks, settings.activeWeekId]);
+  }, [yearWeeks, settings.activeWeekId]);
 
   const activeTheme = useMemo(
     () => weeklyThemes.find((t) => t.id === activeWeek?.themeId),
     [weeklyThemes, activeWeek]
   );
 
-  const activeClasses = useMemo(() => classes.filter((c) => c.active), [classes]);
+  const activeClasses = useMemo(() => {
+    const allActive = classes.filter((c) => c.active);
+    const matchedYear = allActive.filter((c) => c.schoolYearId === selectedSchoolYearId);
+    return matchedYear.length > 0 ? matchedYear : allActive;
+  }, [classes, selectedSchoolYearId]);
+
   const totalStudentsCount = useMemo(() => {
-    if (effectiveRole !== 'public' && students.length > 0 && effectiveRole === 'admin') {
-      return students.filter((s) => !s.deleted && s.status === 'active').length;
+    if (effectiveRole !== 'public' && effectiveRole === 'admin') {
+      const yearStudents = students.filter(
+        (s) =>
+          !s.deleted &&
+          s.status === 'active' &&
+          (s.schoolYearId || settings.currentSchoolYearId) === selectedSchoolYearId
+      );
+      return yearStudents.length;
+    }
+    if (selectedSchoolYearId !== settings.currentSchoolYearId && yearWeeks.length === 0) {
+      return 0;
     }
     return activeClasses.reduce((acc, c) => acc + (c.studentCount || 0), 0);
-  }, [effectiveRole, students, activeClasses]);
+  }, [
+    effectiveRole,
+    students,
+    activeClasses,
+    selectedSchoolYearId,
+    settings.currentSchoolYearId,
+    yearWeeks.length,
+  ]);
+
+  const handleSelectSchoolYear = async (yearId: string) => {
+    setSelectedSchoolYearId(yearId);
+    if (effectiveRole !== 'admin') return;
+    const picked = availableSchoolYears.find((y) => y.id === yearId);
+    if (!picked) return;
+    setSwitchingYear(true);
+    try {
+      await saveAndActivateSchoolYear({
+        year: picked,
+        existingYears: schoolYears,
+        settings,
+        weeks,
+      });
+      showToast(`Đã chuyển sang năm học ${picked.name}.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Không thể chuyển năm học.', 'error');
+    } finally {
+      setSwitchingYear(false);
+    }
+  };
+
+  const openAddYearModal = () => {
+    const latestYear = availableSchoolYears[availableSchoolYears.length - 1];
+    const match = latestYear?.name.match(/(\d{4})\s*-\s*(\d{4})/);
+    const nextStartYear = match ? Number(match[1]) + 1 : 2027;
+    const nextEndYear = nextStartYear + 1;
+    setNewYearName(`${nextStartYear} - ${nextEndYear}`);
+    setNewYearStart(`${nextStartYear}-09-05`);
+    setNewYearEnd(`${nextEndYear}-05-31`);
+    setAddYearModalOpen(true);
+  };
+
+  const handleCreateCustomYear = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanName = newYearName.trim();
+    if (!cleanName) {
+      showToast('Vui lòng nhập tên năm học (ví dụ: 2032 - 2033).', 'error');
+      return;
+    }
+    const yearObj: SchoolYear = {
+      id: makeSafeId(`sy_${cleanName}`),
+      name: cleanName,
+      startDate: newYearStart || '',
+      endDate: newYearEnd || '',
+      isActive: true,
+    };
+    setSwitchingYear(true);
+    try {
+      await saveAndActivateSchoolYear({
+        year: yearObj,
+        existingYears: schoolYears,
+        settings,
+        weeks,
+      });
+      setSelectedSchoolYearId(yearObj.id);
+      setAddYearModalOpen(false);
+      showToast(`Đã thêm và chuyển sang năm học ${yearObj.name}.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Lỗi khi thêm năm học.', 'error');
+    } finally {
+      setSwitchingYear(false);
+    }
+  };
 
   // Compute current week results (for admin live, for public/gvcn from published weeklyResults)
   const currentWeekRanked = useMemo(() => {
@@ -96,7 +234,7 @@ export function DashboardPage({ onQuickNavigate }: { onQuickNavigate: (nav: 'vio
     const pubForActive = weeklyResults.filter((r) => r.weekId === activeWeek.id && r.published);
     if (pubForActive.length > 0) return pubForActive;
 
-    const latestPubWeek = [...weeks]
+    const latestPubWeek = [...yearWeeks]
       .sort((a, b) => b.weekNumber - a.weekNumber)
       .find((w) => w.published);
     if (!latestPubWeek) return [];
@@ -112,7 +250,7 @@ export function DashboardPage({ onQuickNavigate }: { onQuickNavigate: (nav: 'vio
     participations,
     bonusRecords,
     activeTheme,
-    weeks,
+    yearWeeks,
   ]);
 
   const classesBelowThreshold = useMemo(() => {
@@ -204,7 +342,7 @@ export function DashboardPage({ onQuickNavigate }: { onQuickNavigate: (nav: 'vio
   }, [activeWeek, weekViolations]);
 
   const weeklyAvgTrendData = useMemo(() => {
-    const sortedWeeks = [...weeks].sort((a, b) => a.weekNumber - b.weekNumber);
+    const sortedWeeks = [...yearWeeks].sort((a, b) => a.weekNumber - b.weekNumber);
     return sortedWeeks
       .map((w) => {
         const res = weeklyResults.filter(
@@ -217,29 +355,79 @@ export function DashboardPage({ onQuickNavigate }: { onQuickNavigate: (nav: 'vio
         return { name: `T${w.weekNumber}`, avg };
       })
       .filter((x): x is { name: string; avg: number } => Boolean(x));
-  }, [weeks, weeklyResults, effectiveRole]);
+  }, [yearWeeks, weeklyResults, effectiveRole]);
 
   return (
     <div className="space-y-6">
       {/* Top Banner */}
-      <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2 text-xs font-semibold text-blue-700 mb-1">
-            <Calendar className="w-4 h-4" />
-            <span>
-              {activeWeek
-                ? `${activeWeek.name} (${formatDateDDMMYYYY(activeWeek.startDate)} – ${formatDateDDMMYYYY(activeWeek.endDate)})`
-                : 'Chưa thiết lập tuần thi đua'}
+      <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="space-y-1.5">
+          <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-blue-700">
+            <span className="inline-flex items-center gap-1.5">
+              <Calendar className="w-4 h-4" />
+              <span>
+                {activeWeek
+                  ? `${activeWeek.name} (${formatDateDDMMYYYY(activeWeek.startDate)} – ${formatDateDDMMYYYY(activeWeek.endDate)})`
+                  : `Năm học ${selectedSchoolYear?.name || ''} · Chưa có tuần thi đua`}
+              </span>
             </span>
           </div>
           <h2 className="text-xl font-bold text-slate-900">
             Tổng quan Nề nếp và Thi đua — {settings.schoolName}
           </h2>
-          {activeWeek?.themeName && (
-            <p className="text-sm text-slate-600 mt-1">
-              Chủ điểm tuần: <span className="font-semibold text-slate-800">{activeWeek.themeName}</span>
+          {(activeTheme?.title || activeWeek?.themeName) && (
+            <p className="text-sm text-slate-600">
+              Chủ điểm tuần:{' '}
+              <span className="font-semibold text-slate-800">
+                {activeWeek?.status === 'finalized'
+                  ? activeWeek.themeName || activeTheme?.title
+                  : activeTheme?.title || activeWeek?.themeName}
+              </span>
             </p>
           )}
+
+          {/* School Year Selector */}
+          <div className="pt-1 flex flex-wrap items-center gap-2">
+            <label
+              htmlFor="dashboard-school-year"
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700"
+            >
+              <GraduationCap className="w-4 h-4 text-blue-700" />
+              <span>Năm học:</span>
+            </label>
+            <select
+              id="dashboard-school-year"
+              value={selectedSchoolYearId}
+              disabled={switchingYear}
+              onChange={(e) => handleSelectSchoolYear(e.target.value)}
+              className="px-3 py-1.5 text-xs font-bold text-blue-800 bg-blue-50 border border-blue-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+            >
+              {availableSchoolYears.map((sy) => (
+                <option key={sy.id} value={sy.id}>
+                  Năm học {sy.name}
+                </option>
+              ))}
+            </select>
+            {effectiveRole === 'admin' && (
+              <button
+                type="button"
+                onClick={openAddYearModal}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 rounded-lg transition-colors"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Thêm năm học
+              </button>
+            )}
+            {effectiveRole === 'admin' && yearWeeks.length === 0 && (
+              <button
+                type="button"
+                onClick={() => onQuickNavigate('settings')}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-800 rounded-lg transition-colors"
+              >
+                Tạo tuần thi đua cho năm học này
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
@@ -558,6 +746,79 @@ export function DashboardPage({ onQuickNavigate }: { onQuickNavigate: (nav: 'vio
           </div>
         )}
       </div>
+
+      {/* Add School Year Modal (Admin) */}
+      {addYearModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-md shadow-lg overflow-hidden">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200">
+              <h3 className="text-sm font-bold text-slate-900">Thêm năm học mới</h3>
+              <button
+                type="button"
+                onClick={() => setAddYearModalOpen(false)}
+                className="p-1 text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleCreateCustomYear} className="p-5 space-y-3.5">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Tên năm học
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={newYearName}
+                  onChange={(e) => setNewYearName(e.target.value)}
+                  placeholder="Ví dụ: 2027 - 2028"
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Ngày bắt đầu
+                  </label>
+                  <input
+                    type="date"
+                    value={newYearStart}
+                    onChange={(e) => setNewYearStart(e.target.value)}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Ngày kết thúc
+                  </label>
+                  <input
+                    type="date"
+                    value={newYearEnd}
+                    onChange={(e) => setNewYearEnd(e.target.value)}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                  />
+                </div>
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setAddYearModalOpen(false)}
+                  className="px-4 py-2 text-xs font-semibold border border-slate-300 rounded-lg text-slate-700"
+                >
+                  Hủy
+                </button>
+                <button
+                  type="submit"
+                  disabled={switchingYear}
+                  className="px-4 py-2 text-xs font-semibold bg-blue-700 hover:bg-blue-800 disabled:opacity-50 text-white rounded-lg"
+                >
+                  {switchingYear ? 'Đang lưu...' : 'Lưu & Chọn năm học'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

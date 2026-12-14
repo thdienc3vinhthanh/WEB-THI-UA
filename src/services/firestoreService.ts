@@ -178,6 +178,34 @@ export async function hardDeleteDocument(collectionName: string, id: string, sum
   }
 }
 
+export async function hardDeleteDocumentsBatch(
+  collectionName: string,
+  ids: string[],
+  summary: string
+): Promise<void> {
+  if (ids.length === 0) return;
+  const chunkSize = 400;
+  try {
+    for (let i = 0; i < ids.length; i += chunkSize) {
+      const batch = writeBatch(db);
+      const chunk = ids.slice(i, i + chunkSize);
+      for (const id of chunk) {
+        const safeId = makeSafeId(id);
+        batch.delete(doc(db, collectionName, safeId));
+      }
+      await batch.commit();
+    }
+    await recordAuditLog({
+      action: 'delete',
+      collectionName,
+      documentId: ids[0],
+      summary: `[Xóa hàng loạt ${ids.length} mục] ${summary}`,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, collectionName);
+  }
+}
+
 export async function saveWeeklyResultsBatch(results: WeeklyResult[], auditSummary?: string): Promise<void> {
   const chunkSize = 400;
   for (let i = 0; i < results.length; i += chunkSize) {
@@ -214,14 +242,24 @@ export async function saveStudentsBatch(students: Student[]): Promise<void> {
     const chunk = students.slice(i, i + chunkSize);
     for (const s of chunk) {
       const safeId = makeSafeId(s.id);
-      const { id: _ignored, ...rest } = s as unknown as Record<string, unknown>;
+      const { id: _ignored, createdAt, ...rest } = s as unknown as Record<string, unknown>;
+      const cleanName = String(s.fullName || '').trim().slice(0, 120);
+      const cleanNorm = (String(s.normalizedName || '').trim() || cleanName).slice(0, 120);
       batch.set(
         doc(db, 'students', safeId),
         stripUndefined({
           ...rest,
-          createdAt: s.createdAt || getNowISO(),
+          studentCode: String(s.studentCode || '').trim().slice(0, 40),
+          fullName: cleanName,
+          normalizedName: cleanNorm,
+          dateOfBirth: String(s.dateOfBirth || '').trim().slice(0, 20),
+          classId: makeSafeId(s.classId),
+          className: String(s.className || '').trim().slice(0, 20),
+          schoolYearId: makeSafeId(s.schoolYearId || 'sy_2026_2027'),
+          ...(typeof createdAt === 'string' && createdAt ? { createdAt } : {}),
           updatedAt: getNowISO(),
-        })
+        }),
+        { merge: true }
       );
     }
     try {
@@ -341,6 +379,74 @@ export async function clearClassesDataBatch(params: {
   return deletedCount;
 }
 
+export async function saveAndActivateSchoolYear(params: {
+  year: SchoolYear;
+  existingYears: SchoolYear[];
+  settings: SettingPublic;
+  weeks: CompetitionWeek[];
+}): Promise<void> {
+  const { year, existingYears, settings, weeks } = params;
+  const safeYearId = makeSafeId(year.id);
+  const batch = writeBatch(db);
+
+  for (const prev of existingYears) {
+    if (prev.id !== safeYearId && prev.isActive) {
+      batch.set(
+        doc(db, 'school_years', makeSafeId(prev.id)),
+        stripUndefined({
+          name: prev.name,
+          startDate: prev.startDate || '',
+          endDate: prev.endDate || '',
+          isActive: false,
+          createdAt: prev.createdAt || getNowISO(),
+        })
+      );
+    }
+  }
+
+  batch.set(
+    doc(db, 'school_years', safeYearId),
+    stripUndefined({
+      name: year.name.trim(),
+      startDate: year.startDate || '',
+      endDate: year.endDate || '',
+      isActive: true,
+      createdAt: year.createdAt || getNowISO(),
+    })
+  );
+
+  const matchingWeeks = weeks
+    .filter((w) => w.schoolYearId === safeYearId)
+    .sort((a, b) => a.weekNumber - b.weekNumber);
+  const preferredWeek =
+    matchingWeeks.find((w) => w.status === 'in_progress') ||
+    matchingWeeks[matchingWeeks.length - 1];
+
+  const { id: _sid, ...settingsRest } = settings as unknown as Record<string, unknown>;
+  batch.set(
+    doc(db, 'settings', 'public_config'),
+    stripUndefined({
+      ...settingsRest,
+      currentSchoolYearId: safeYearId,
+      currentSchoolYearLabel: year.name.trim(),
+      activeWeekId: preferredWeek ? preferredWeek.id : '',
+      updatedAt: getNowISO(),
+    })
+  );
+
+  try {
+    await batch.commit();
+    await recordAuditLog({
+      action: 'update',
+      collectionName: 'school_years',
+      documentId: safeYearId,
+      summary: `Chuyển năm học hiện hành sang ${year.name}`,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `school_years/${safeYearId}`);
+  }
+}
+
 /**
  * Ensures initial data (31 classes, default violation types, school year, Week 15, public config)
  * exists in Firestore when an Admin signs in for the first time.
@@ -425,6 +531,52 @@ export async function bootstrapSchoolDataIfEmpty(): Promise<boolean> {
     return true;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'bootstrap');
+  }
+}
+
+export async function syncDefaultWeeklyThemes(
+  existingWeeks: CompetitionWeek[] = []
+): Promise<void> {
+  try {
+    const batch = writeBatch(db);
+    const now = getNowISO();
+    const themeTitleMap = new Map<string, string>();
+
+    for (const th of DEFAULT_WEEKLY_THEMES) {
+      const { id, ...rest } = th;
+      themeTitleMap.set(id, th.title);
+      batch.set(
+        doc(db, 'weekly_themes', id),
+        stripUndefined({
+          ...rest,
+          deleted: false,
+          updatedAt: now,
+        })
+      );
+    }
+
+    for (const wk of existingWeeks) {
+      if (wk.status === 'finalized') continue;
+      if (wk.themeId && themeTitleMap.has(wk.themeId)) {
+        const nextTitle = themeTitleMap.get(wk.themeId)!;
+        if (wk.themeName !== nextTitle) {
+          batch.update(doc(db, 'weeks', wk.id), {
+            themeName: nextTitle.slice(0, 200),
+            updatedAt: now,
+          });
+        }
+      }
+    }
+
+    await batch.commit();
+    await recordAuditLog({
+      action: 'update',
+      collectionName: 'weekly_themes',
+      documentId: 'default_themes',
+      summary: 'Cập nhật 4 chủ điểm tuần chuẩn theo quy định mới',
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'weekly_themes');
   }
 }
 
@@ -576,6 +728,277 @@ export async function restoreDatabaseFromBackup(backup: Record<string, unknown[]
     summary: `Khôi phục ${count} bản ghi từ file sao lưu JSON`,
   });
   return count;
+}
+
+export interface HistoricalWriteOp {
+  collectionName:
+    | 'weeks'
+    | 'weekly_results'
+    | 'violations'
+    | 'lesson_records'
+    | 'cleaning_records'
+    | 'bonus_records'
+    | 'teachers'
+    | 'classes';
+  id: string;
+  data: Record<string, unknown>;
+}
+
+export interface HistoricalImportProgress {
+  completedChunks: number;
+  totalChunks: number;
+  succeededCount: number;
+  skippedCount: number;
+  errorCount: number;
+  failedChunkIndices: number[];
+  batchId: string;
+  batchTimestamp: string;
+  writtenKeys: string[];
+  errors: string[];
+}
+
+/**
+ * Commits historical Excel records to Firestore in small Spark-compatible chunks (120 writes/batch),
+ * supporting progress tracking, retry/resume of only failed chunks, and safe manifest logging for undo.
+ */
+export async function commitHistoricalImportInChunks(params: {
+  ops: HistoricalWriteOp[];
+  chunkSize?: number;
+  resumeFromState?: {
+    batchId: string;
+    batchTimestamp: string;
+    completedChunkSet: Set<number>;
+    writtenKeys: string[];
+    succeededCount: number;
+    skippedCount: number;
+  };
+  logMetadata: {
+    fileName: string;
+    sheetNames: string[];
+    schoolYearId: string;
+    weekNumbers: number[];
+    skippedDuplicates: number;
+    pendingConfirmationCount: number;
+    importedByUid: string;
+    importedByName: string;
+    notes?: string;
+  };
+  onProgress?: (progress: HistoricalImportProgress) => void;
+}): Promise<{
+  progress: HistoricalImportProgress;
+  completedChunkSet: Set<number>;
+  importLogSaved: boolean;
+}> {
+  const chunkSize = params.chunkSize ?? 120;
+  const batchId =
+    params.resumeFromState?.batchId ||
+    makeSafeId(`imp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`);
+  const batchTimestamp = params.resumeFromState?.batchTimestamp || getNowISO();
+  const completedChunkSet = new Set<number>(
+    params.resumeFromState ? Array.from(params.resumeFromState.completedChunkSet) : []
+  );
+  const writtenKeys: string[] = params.resumeFromState
+    ? [...params.resumeFromState.writtenKeys]
+    : [];
+
+  const chunks: HistoricalWriteOp[][] = [];
+  for (let i = 0; i < params.ops.length; i += chunkSize) {
+    chunks.push(params.ops.slice(i, i + chunkSize));
+  }
+
+  let succeededCount = params.resumeFromState?.succeededCount ?? 0;
+  const skippedCount = params.resumeFromState?.skippedCount ?? params.logMetadata.skippedDuplicates;
+  let errorCount = 0;
+  const failedChunkIndices: number[] = [];
+  const errors: string[] = [];
+
+  for (let idx = 0; idx < chunks.length; idx += 1) {
+    if (completedChunkSet.has(idx)) continue;
+    const chunk = chunks[idx];
+    const batch = writeBatch(db);
+    const chunkManifestKeys: string[] = [];
+
+    for (const op of chunk) {
+      const safeId = makeSafeId(op.id);
+      const { id: _ignored, ...rest } = op.data;
+      const payload = stripUndefined({
+        ...rest,
+        updatedAt: batchTimestamp,
+      });
+      if (
+        (op.collectionName === 'violations' || op.collectionName === 'students') &&
+        !payload.createdAt
+      ) {
+        payload.createdAt = batchTimestamp;
+      }
+      batch.set(doc(db, op.collectionName, safeId), payload, { merge: false });
+      if (op.collectionName !== 'classes' && op.collectionName !== 'teachers') {
+        chunkManifestKeys.push(`${op.collectionName}:${safeId}`);
+      }
+    }
+
+    try {
+      await batch.commit();
+      completedChunkSet.add(idx);
+      succeededCount += chunk.length;
+      writtenKeys.push(...chunkManifestKeys);
+    } catch (err) {
+      errorCount += chunk.length;
+      failedChunkIndices.push(idx);
+      const msg = err instanceof Error ? err.message : 'Lỗi ghi Firestore theo lô';
+      errors.push(`Lô #${idx + 1}: ${msg}`);
+    }
+
+    params.onProgress?.({
+      completedChunks: completedChunkSet.size,
+      totalChunks: chunks.length,
+      succeededCount,
+      skippedCount,
+      errorCount,
+      failedChunkIndices: [...failedChunkIndices],
+      batchId,
+      batchTimestamp,
+      writtenKeys: [...writtenKeys],
+      errors: [...errors],
+    });
+  }
+
+  const finalProgress: HistoricalImportProgress = {
+    completedChunks: completedChunkSet.size,
+    totalChunks: chunks.length,
+    succeededCount,
+    skippedCount,
+    errorCount,
+    failedChunkIndices,
+    batchId,
+    batchTimestamp,
+    writtenKeys,
+    errors,
+  };
+
+  let importLogSaved = false;
+  if (failedChunkIndices.length === 0) {
+    let manifestJson = JSON.stringify(writtenKeys);
+    if (manifestJson.length > 780000) {
+      // Compact manifest fallback to week/result keys if huge
+      const essential = writtenKeys.filter(
+        (k) => k.startsWith('weeks:') || k.startsWith('weekly_results:')
+      );
+      manifestJson = JSON.stringify(essential);
+    }
+
+    const logDoc: ImportLog = {
+      id: batchId,
+      fileName: params.logMetadata.fileName.slice(0, 200),
+      importType: 'historical_scores',
+      sheetNames: params.logMetadata.sheetNames.slice(0, 40),
+      schoolYearId: params.logMetadata.schoolYearId.slice(0, 128),
+      weekNumbers: params.logMetadata.weekNumbers.slice(0, 40),
+      importedCount: succeededCount,
+      skippedDuplicates: skippedCount,
+      pendingConfirmationCount: params.logMetadata.pendingConfirmationCount,
+      errorCount,
+      batchId,
+      manifestJson,
+      notes: (params.logMetadata.notes || '').slice(0, 500),
+      rolledBack: false,
+      importedByUid: params.logMetadata.importedByUid,
+      importedByName: params.logMetadata.importedByName.slice(0, 120),
+      createdAt: batchTimestamp,
+    };
+
+    try {
+      const { id: logId, ...logRest } = logDoc as unknown as Record<string, unknown>;
+      await setDoc(doc(db, 'import_logs', makeSafeId(String(logId))), stripUndefined(logRest));
+      await recordAuditLog({
+        action: 'import',
+        collectionName: 'import_logs',
+        documentId: batchId,
+        summary: `Nhập Excel lịch sử (${params.logMetadata.fileName}): ${succeededCount} bản ghi, ${params.logMetadata.weekNumbers.length} tuần`,
+      });
+      importLogSaved = true;
+    } catch (err) {
+      console.warn('Không thể lưu nhật ký import_logs:', err);
+    }
+  }
+
+  return { progress: finalProgress, completedChunkSet, importLogSaved };
+}
+
+/**
+ * Safely rolls back an entire historical import batch without touching Week 15+
+ * or any records modified manually after the import timestamp.
+ */
+export async function rollbackHistoricalImportBatch(log: ImportLog): Promise<{
+  deletedCount: number;
+  skippedModifiedCount: number;
+}> {
+  if (!log.manifestJson) {
+    throw new Error('Lần nhập này không có danh sách hoàn tác.');
+  }
+  const keys = JSON.parse(log.manifestJson) as string[];
+  const safeDeletableCols = new Set([
+    'weeks',
+    'weekly_results',
+    'violations',
+    'lesson_records',
+    'cleaning_records',
+    'bonus_records',
+  ]);
+
+  let deletedCount = 0;
+  let skippedModifiedCount = 0;
+  const toDelete: Array<{ col: string; id: string }> = [];
+
+  for (const entry of keys) {
+    const [col, id] = entry.split(':');
+    if (!col || !id || !safeDeletableCols.has(col)) continue;
+    // Never touch Week 15+
+    if (id.includes('week_15') || id.includes('week_16')) continue;
+
+    try {
+      const snap = await getDoc(doc(db, col, id));
+      if (!snap.exists()) continue;
+      const data = snap.data() as Record<string, unknown>;
+      if (log.createdAt && data.updatedAt && String(data.updatedAt) !== log.createdAt) {
+        skippedModifiedCount += 1;
+        continue;
+      }
+      toDelete.push({ col, id });
+    } catch {
+      skippedModifiedCount += 1;
+    }
+  }
+
+  const chunkSize = 150;
+  for (let i = 0; i < toDelete.length; i += chunkSize) {
+    const batch = writeBatch(db);
+    const chunk = toDelete.slice(i, i + chunkSize);
+    for (const item of chunk) {
+      batch.delete(doc(db, item.col, item.id));
+      deletedCount += 1;
+    }
+    await batch.commit();
+  }
+
+  const { id: logId, ...restLog } = log as unknown as Record<string, unknown>;
+  await setDoc(
+    doc(db, 'import_logs', makeSafeId(String(logId))),
+    stripUndefined({
+      ...restLog,
+      rolledBack: true,
+      rolledBackAt: getNowISO(),
+    })
+  );
+
+  await recordAuditLog({
+    action: 'restore',
+    collectionName: 'import_logs',
+    documentId: log.id,
+    summary: `Hoàn tác lần nhập "${log.fileName}": đã xóa ${deletedCount} bản ghi (giữ ${skippedModifiedCount} bản ghi đã sửa sau nhập)`,
+  });
+
+  return { deletedCount, skippedModifiedCount };
 }
 
 export type {

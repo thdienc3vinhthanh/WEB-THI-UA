@@ -116,14 +116,19 @@ export function computeClassWeeklyResult(input: ClassWeeklyScoreInput): WeeklyRe
       (c) =>
         c.category !== 'weekend_cleaning' &&
         c.category !== 'flowerbed' &&
+        c.category !== 'volunteer_labor' &&
         c.status !== 'not_checked'
     )
     .reduce((acc, c) => acc + c.points, 0);
 
-  // 4. Volunteer labor
-  const volunteerScore = classBonuses
+  // 4. Volunteer labor (bonus records + cleaning module's volunteer_labor category)
+  const volunteerBonusScore = classBonuses
     .filter((b) => b.category === 'volunteer')
     .reduce((acc, b) => acc + b.points, 0);
+  const volunteerCleaningScore = classCleaning
+    .filter((c) => c.category === 'volunteer_labor' && c.status !== 'not_checked')
+    .reduce((acc, c) => acc + c.points, 0);
+  const volunteerScore = volunteerBonusScore + volunteerCleaningScore;
 
   // 5. Movements / Activities
   const classParticipations = participations.filter(
@@ -202,10 +207,20 @@ function evaluateAutoThemeScore(
   const code = theme.ruleCode || '';
   if (code === 'max_excused_3') {
     const excusedCount = violations
-      .filter((v) => v.violationTypeName.includes('(P)') || v.violationTypeId === 'vt_vang_p')
+      .filter(
+        (v) =>
+          v.violationTypeName.includes('(P)') ||
+          v.violationTypeId === 'vt_vang_p' ||
+          v.violationTypeName.toLowerCase().includes('vắng có phép')
+      )
       .reduce((acc, v) => acc + v.count, 0);
     const unexcusedCount = violations
-      .filter((v) => v.violationTypeName.includes('(K)') || v.violationTypeId === 'vt_vang_k')
+      .filter(
+        (v) =>
+          v.violationTypeName.includes('(K)') ||
+          v.violationTypeId === 'vt_vang_k' ||
+          v.violationTypeName.toLowerCase().includes('không phép')
+      )
       .reduce((acc, v) => acc + v.count, 0);
     const maxAllowed = theme.maxExcusedAbsences ?? 3;
     return excusedCount <= maxAllowed && unexcusedCount === 0 ? theme.bonusPoints : 0;
@@ -226,7 +241,10 @@ function evaluateAutoThemeScore(
         v.violationTypeId === 'vt_phu_hieu' ||
         v.violationTypeId === 'vt_giay_dep' ||
         v.violationTypeName.toLowerCase().includes('đồng phục') ||
-        v.violationTypeName.toLowerCase().includes('trễ')
+        v.violationTypeName.toLowerCase().includes('phù hiệu') ||
+        v.violationTypeName.toLowerCase().includes('giày dép') ||
+        v.violationTypeName.toLowerCase().includes('trễ') ||
+        v.violationTypeName.toLowerCase().includes('giờ giấc')
     );
     return hasViol ? 0 : theme.bonusPoints;
   }
@@ -264,7 +282,19 @@ export function rankWeeklyResultsByGrade(
 
   for (const grade of grades) {
     const gradeItems = rawResults.filter((r) => r.grade === grade);
-    const ranked = assignExcelRanks(gradeItems);
+    const useImportedHistoricalRanks =
+      Boolean(week.isHistorical) &&
+      gradeItems.length > 0 &&
+      gradeItems.every((r) => r.isHistoricalSnapshot && Number.isFinite(r.rank) && r.rank >= 1);
+
+    const ranked = useImportedHistoricalRanks
+      ? [...gradeItems].sort(
+          (a, b) =>
+            a.rank - b.rank ||
+            b.totalScore - a.totalScore ||
+            a.className.localeCompare(b.className)
+        )
+      : assignExcelRanks(gradeItems);
 
     const threshold = week.laborPenaltyThreshold ?? 150;
     const penaltyEnabled = week.laborPenaltyEnabled ?? true;

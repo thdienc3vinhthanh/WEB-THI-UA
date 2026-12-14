@@ -170,7 +170,8 @@
         "isAbsenceUnexcused": { "type": "boolean" },
         "isLate": { "type": "boolean" },
         "active": { "type": "boolean" },
-        "order": { "type": "number" }
+        "order": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["code", "name", "defaultPoints", "active"]
     },
@@ -230,7 +231,7 @@
     },
     "CleaningRecord": {
       "title": "CleaningRecord",
-      "description": "Kiểm tra vệ sinh phòng học, hành lang, cuối tuần và bồn hoa",
+      "description": "Kiểm tra vệ sinh lớp học hằng ngày, cuối tuần, chăm sóc bồn hoa và lao động tình nguyện",
       "type": "object",
       "properties": {
         "date": { "type": "string", "maxLength": 20 },
@@ -238,7 +239,7 @@
         "classId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "className": { "type": "string", "maxLength": 20 },
         "grade": { "type": "string", "enum": ["10", "11", "12"] },
-        "category": { "type": "string", "enum": ["classroom", "hallway", "weekend_cleaning", "flowerbed", "assigned_area", "campus_landscape"] },
+        "category": { "type": "string", "enum": ["classroom", "weekend_cleaning", "flowerbed", "volunteer_labor", "hallway", "assigned_area", "campus_landscape"] },
         "status": { "type": "string", "enum": ["ensured", "not_ensured", "not_checked"] },
         "points": { "type": "number" },
         "notes": { "type": "string", "maxLength": 400 },
@@ -368,9 +369,17 @@
         "fileName": { "type": "string", "maxLength": 200 },
         "importType": { "type": "string", "enum": ["students", "historical_scores"] },
         "sheetNames": { "type": "array" },
+        "schoolYearId": { "type": "string", "maxLength": 128 },
+        "weekNumbers": { "type": "array" },
         "importedCount": { "type": "number" },
         "skippedDuplicates": { "type": "number" },
         "pendingConfirmationCount": { "type": "number" },
+        "errorCount": { "type": "number" },
+        "batchId": { "type": "string", "maxLength": 128 },
+        "manifestJson": { "type": "string", "maxLength": 800000 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "rolledBack": { "type": "boolean" },
+        "rolledBackAt": { "type": "string", "maxLength": 50 },
         "importedByUid": { "type": "string", "maxLength": 128 },
         "importedByName": { "type": "string", "maxLength": 120 },
         "createdAt": { "type": "string", "format": "date-time" }

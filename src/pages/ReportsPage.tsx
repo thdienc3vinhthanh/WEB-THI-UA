@@ -14,7 +14,9 @@ export function ReportsPage() {
     weeks,
     weeklyResults,
     violations,
+    lessonRecords,
     cleaningRecords,
+    bonusRecords,
     activities,
     participations,
     settings,
@@ -46,7 +48,7 @@ export function ReportsPage() {
     return new Set(weeks.map((w) => w.id));
   }, [periodMode, selectedWeekId, selectedMonth, weeks]);
 
-  // 1. Discipline & Emulation Report
+  // 1. Discipline & Emulation Report (excludes missing weeks like Tuần 09 from averages)
   const classEmulationStats = useMemo(() => {
     const threshold = settings.warningThreshold ?? 150;
     return scopedClasses.map((cls) => {
@@ -54,6 +56,7 @@ export function ReportsPage() {
         (r) =>
           r.classId === cls.id &&
           matchedWeekIds.has(r.weekId) &&
+          Number.isFinite(r.totalScore) &&
           (effectiveRole === 'admin' || r.published)
       );
       const count = res.length;
@@ -61,9 +64,76 @@ export function ReportsPage() {
         count > 0 ? Number((res.reduce((a, r) => a + r.totalScore, 0) / count).toFixed(1)) : null;
       const topCount = res.filter((r) => r.isTopOfGrade || r.rank === 1).length;
       const lowCount = res.filter((r) => r.totalScore < threshold).length;
-      return { cls, count, avg, topCount, lowCount };
+      const volunteerSum = res.reduce((a, r) => a + (r.volunteerScore || 0), 0);
+      const themeSum = res.reduce((a, r) => a + (r.themeScore || 0), 0);
+      return { cls, count, avg, topCount, lowCount, volunteerSum, themeSum };
     });
   }, [scopedClasses, weeklyResults, matchedWeekIds, effectiveRole, settings.warningThreshold]);
+
+  // 1b. Attendance & Lesson Book stats per class
+  const classDetailStats = useMemo(() => {
+    if (effectiveRole === 'public') return [];
+    return scopedClasses
+      .filter((c) => effectiveRole === 'admin' || assignedClassIds.includes(c.id))
+      .map((cls) => {
+        const clsViols = violations.filter(
+          (v) =>
+            !v.deleted &&
+            v.classId === cls.id &&
+            (periodMode === 'day' && selectedDate ? v.date === selectedDate : true) &&
+            (periodMode === 'month' && selectedMonth ? v.date.startsWith(selectedMonth) : true) &&
+            (periodMode === 'week' && selectedWeekId !== 'all' ? v.weekId === selectedWeekId : true)
+        );
+        const countP = clsViols
+          .filter((v) => v.violationTypeId === 'vt_vang_p' || v.violationTypeName.includes('(P)'))
+          .reduce((a, v) => a + v.count, 0);
+        const countK = clsViols
+          .filter((v) => v.violationTypeId === 'vt_vang_k' || v.violationTypeName.includes('(K)'))
+          .reduce((a, v) => a + v.count, 0);
+        const countLate = clsViols
+          .filter((v) => v.violationTypeId === 'vt_di_tre' || v.violationTypeName.toLowerCase().includes('trễ'))
+          .reduce((a, v) => a + v.count, 0);
+
+        const clsLessons = lessonRecords.filter(
+          (l) =>
+            !l.deleted &&
+            l.classId === cls.id &&
+            (periodMode === 'day' && selectedDate ? l.date === selectedDate : true) &&
+            (periodMode === 'month' && selectedMonth ? l.date.startsWith(selectedMonth) : true) &&
+            (periodMode === 'week' && selectedWeekId !== 'all' ? l.weekId === selectedWeekId : true)
+        );
+        const tietA = clsLessons.reduce((a, l) => a + (l.countA || 0), 0);
+        const tietB = clsLessons.reduce((a, l) => a + (l.countB || 0), 0);
+        const tietC = clsLessons.reduce((a, l) => a + (l.countC || 0), 0);
+        const tietD = clsLessons.reduce((a, l) => a + (l.countD || 0), 0);
+
+        const clsBonuses = bonusRecords.filter(
+          (b) =>
+            !b.deleted &&
+            b.classId === cls.id &&
+            (periodMode === 'week' && selectedWeekId !== 'all' ? b.weekId === selectedWeekId : true)
+        );
+        const volunteerPts = clsBonuses
+          .filter((b) => b.category === 'volunteer')
+          .reduce((a, b) => a + b.points, 0);
+        const themePts = clsBonuses
+          .filter((b) => b.category === 'theme')
+          .reduce((a, b) => a + b.points, 0);
+
+        return { cls, countP, countK, countLate, tietA, tietB, tietC, tietD, volunteerPts, themePts };
+      });
+  }, [
+    effectiveRole,
+    scopedClasses,
+    assignedClassIds,
+    violations,
+    lessonRecords,
+    bonusRecords,
+    periodMode,
+    selectedDate,
+    selectedMonth,
+    selectedWeekId,
+  ]);
 
   // Frequent violations & repeat offenders (Only Admin / GVCN scoped!)
   const scopedViolations = useMemo(() => {
@@ -128,19 +198,27 @@ export function ReportsPage() {
             (periodMode === 'day' && selectedDate ? r.date === selectedDate : true) &&
             (periodMode === 'month' && selectedMonth ? r.date.startsWith(selectedMonth) : true)
         );
+        const dailyEnsured = recs.filter((r) => r.category === 'classroom' && r.status === 'ensured').length;
+        const dailyFailed = recs.filter((r) => r.category === 'classroom' && r.status === 'not_ensured').length;
         const weekendEnsured = recs.filter((r) => r.category === 'weekend_cleaning' && r.status === 'ensured').length;
         const weekendFailed = recs.filter((r) => r.category === 'weekend_cleaning' && r.status === 'not_ensured').length;
         const flowerEnsured = recs.filter((r) => r.category === 'flowerbed' && r.status === 'ensured').length;
         const flowerFailed = recs.filter((r) => r.category === 'flowerbed' && r.status === 'not_ensured').length;
+        const volunteerEnsured = recs.filter((r) => r.category === 'volunteer_labor' && r.status === 'ensured').length;
+        const volunteerFailed = recs.filter((r) => r.category === 'volunteer_labor' && r.status === 'not_ensured').length;
         const totalEnsured = recs.filter((r) => r.status === 'ensured').length;
         const totalFailed = recs.filter((r) => r.status === 'not_ensured').length;
         const latestNote = recs.find((r) => r.notes)?.notes || '';
         return {
           cls,
+          dailyEnsured,
+          dailyFailed,
           weekendEnsured,
           weekendFailed,
           flowerEnsured,
           flowerFailed,
+          volunteerEnsured,
+          volunteerFailed,
           totalEnsured,
           totalFailed,
           latestNote,
@@ -302,12 +380,14 @@ export function ReportsPage() {
                     <th className="px-4 py-2.5">Khối</th>
                     <th className="px-4 py-2.5 text-right">Số tuần có điểm</th>
                     <th className="px-4 py-2.5 text-right">Điểm trung bình</th>
+                    <th className="px-4 py-2.5 text-right">LĐ Tình nguyện</th>
+                    <th className="px-4 py-2.5 text-right">Chủ điểm</th>
                     <th className="px-4 py-2.5 text-right">Số lần Nhất tuần</th>
                     <th className="px-4 py-2.5 text-right">Số lần &lt;150đ</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {classEmulationStats.map(({ cls, count, avg, topCount, lowCount }) => (
+                  {classEmulationStats.map(({ cls, count, avg, volunteerSum, themeSum, topCount, lowCount }) => (
                     <tr key={cls.id} className="hover:bg-slate-50">
                       <td className="px-4 py-2.5 font-bold text-slate-900">{cls.name}</td>
                       <td className="px-4 py-2.5">Khối {cls.grade}</td>
@@ -315,6 +395,8 @@ export function ReportsPage() {
                       <td className="px-4 py-2.5 text-right font-mono font-bold text-blue-700 tabular-nums">
                         {avg !== null ? avg : '—'}
                       </td>
+                      <td className="px-4 py-2.5 text-right font-mono tabular-nums">{volunteerSum}</td>
+                      <td className="px-4 py-2.5 text-right font-mono tabular-nums">{themeSum}</td>
                       <td className="px-4 py-2.5 text-right font-mono font-bold text-emerald-700 tabular-nums">
                         {topCount}
                       </td>
@@ -333,44 +415,82 @@ export function ReportsPage() {
           </div>
 
           {effectiveRole !== 'public' && (
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-              <div className="bg-white border border-slate-200 rounded-xl p-5">
-                <h3 className="text-sm font-bold text-slate-900 mb-3">Những lỗi vi phạm thường xuyên</h3>
-                {frequentViolationTypes.length === 0 ? (
-                  <p className="text-xs text-slate-500">Chưa có dữ liệu vi phạm trong giai đoạn đã chọn.</p>
-                ) : (
-                  <div className="divide-y divide-slate-100 text-sm">
-                    {frequentViolationTypes.map((item) => (
-                      <div key={item.name} className="py-2 flex items-center justify-between">
-                        <span className="text-slate-800">{item.name}</span>
-                        <span className="font-mono font-bold text-red-600 tabular-nums">{item.count} lượt</span>
-                      </div>
-                    ))}
-                  </div>
-                )}
+            <>
+              <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                <div className="px-4 py-3 border-b border-slate-200 bg-slate-50 text-sm font-bold text-slate-900">
+                  Thống kê Điểm danh (P / K / Trễ) & Sổ đầu bài (Tiết A / B / C / D)
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs sm:text-sm text-left">
+                    <thead className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600">
+                      <tr>
+                        <th className="px-3 py-2.5">Lớp</th>
+                        <th className="px-3 py-2.5 text-right">Vắng (P)</th>
+                        <th className="px-3 py-2.5 text-right">Vắng (K)</th>
+                        <th className="px-3 py-2.5 text-right">Đi trễ</th>
+                        <th className="px-3 py-2.5 text-right text-emerald-700">Tiết A</th>
+                        <th className="px-3 py-2.5 text-right text-amber-700">Tiết B</th>
+                        <th className="px-3 py-2.5 text-right text-orange-700">Tiết C</th>
+                        <th className="px-3 py-2.5 text-right text-red-700">Tiết D</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {classDetailStats.map((row) => (
+                        <tr key={row.cls.id} className="hover:bg-slate-50">
+                          <td className="px-3 py-2 font-bold text-slate-900">{row.cls.name}</td>
+                          <td className="px-3 py-2 text-right font-mono tabular-nums">{row.countP}</td>
+                          <td className="px-3 py-2 text-right font-mono font-bold text-red-600 tabular-nums">{row.countK}</td>
+                          <td className="px-3 py-2 text-right font-mono tabular-nums">{row.countLate}</td>
+                          <td className="px-3 py-2 text-right font-mono font-bold text-emerald-700 tabular-nums">{row.tietA}</td>
+                          <td className="px-3 py-2 text-right font-mono tabular-nums">{row.tietB}</td>
+                          <td className="px-3 py-2 text-right font-mono tabular-nums">{row.tietC}</td>
+                          <td className="px-3 py-2 text-right font-mono font-bold text-red-600 tabular-nums">{row.tietD}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               </div>
 
-              <div className="bg-white border border-slate-200 rounded-xl p-5">
-                <h3 className="text-sm font-bold text-slate-900 mb-3">Tình hình học sinh tái phạm (≥2 lượt)</h3>
-                {repeatOffenders.length === 0 ? (
-                  <p className="text-xs text-slate-500">Chưa có học sinh tái phạm trong giai đoạn đã chọn.</p>
-                ) : (
-                  <div className="divide-y divide-slate-100 text-xs">
-                    {repeatOffenders.map((stu, idx) => (
-                      <div key={idx} className="py-2 flex items-center justify-between">
-                        <div>
-                          <span className="font-bold text-slate-900">{stu.name}</span>{' '}
-                          <span className="text-slate-500">({stu.className})</span>
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+                <div className="bg-white border border-slate-200 rounded-xl p-5">
+                  <h3 className="text-sm font-bold text-slate-900 mb-3">Những lỗi vi phạm thường xuyên</h3>
+                  {frequentViolationTypes.length === 0 ? (
+                    <p className="text-xs text-slate-500">Chưa có dữ liệu vi phạm trong giai đoạn đã chọn.</p>
+                  ) : (
+                    <div className="divide-y divide-slate-100 text-sm">
+                      {frequentViolationTypes.map((item) => (
+                        <div key={item.name} className="py-2 flex items-center justify-between">
+                          <span className="text-slate-800">{item.name}</span>
+                          <span className="font-mono font-bold text-red-600 tabular-nums">{item.count} lượt</span>
                         </div>
-                        <span className="font-mono font-bold text-red-600 tabular-nums">
-                          {stu.count} lượt ({stu.totalPts}đ)
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                )}
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="bg-white border border-slate-200 rounded-xl p-5">
+                  <h3 className="text-sm font-bold text-slate-900 mb-3">Tình hình học sinh tái phạm (≥2 lượt)</h3>
+                  {repeatOffenders.length === 0 ? (
+                    <p className="text-xs text-slate-500">Chưa có học sinh tái phạm trong giai đoạn đã chọn.</p>
+                  ) : (
+                    <div className="divide-y divide-slate-100 text-xs">
+                      {repeatOffenders.map((stu, idx) => (
+                        <div key={idx} className="py-2 flex items-center justify-between">
+                          <div>
+                            <span className="font-bold text-slate-900">{stu.name}</span>{' '}
+                            <span className="text-slate-500">({stu.className})</span>
+                          </div>
+                          <span className="font-mono font-bold text-red-600 tabular-nums">
+                            {stu.count} lượt ({stu.totalPts}đ)
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
-            </div>
+            </>
           )}
         </div>
       )}
@@ -388,8 +508,10 @@ export function ReportsPage() {
                 <thead className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600">
                   <tr>
                     <th className="px-3 py-3">Lớp</th>
+                    <th className="px-3 py-3 text-right">VS hằng ngày (Đạt/Chưa)</th>
                     <th className="px-3 py-3 text-right">VS cuối tuần (Đạt/Chưa)</th>
                     <th className="px-3 py-3 text-right">Bồn hoa (Đạt/Chưa)</th>
+                    <th className="px-3 py-3 text-right">LĐ Tình nguyện (Đạt/Chưa)</th>
                     <th className="px-3 py-3 text-right">Tổng Đảm bảo</th>
                     <th className="px-3 py-3 text-right">Tổng Chưa đảm bảo</th>
                     <th className="px-3 py-3">Nhận xét gần nhất</th>
@@ -400,12 +522,20 @@ export function ReportsPage() {
                     <tr key={row.cls.id} className="hover:bg-slate-50">
                       <td className="px-3 py-2.5 font-bold">{row.cls.name}</td>
                       <td className="px-3 py-2.5 text-right font-mono tabular-nums">
+                        <span className="text-emerald-700">{row.dailyEnsured}</span> /{' '}
+                        <span className="text-red-600">{row.dailyFailed}</span>
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-mono tabular-nums">
                         <span className="text-emerald-700">{row.weekendEnsured}</span> /{' '}
                         <span className="text-red-600">{row.weekendFailed}</span>
                       </td>
                       <td className="px-3 py-2.5 text-right font-mono tabular-nums">
                         <span className="text-emerald-700">{row.flowerEnsured}</span> /{' '}
                         <span className="text-red-600">{row.flowerFailed}</span>
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-mono tabular-nums">
+                        <span className="text-emerald-700">{row.volunteerEnsured}</span> /{' '}
+                        <span className="text-red-600">{row.volunteerFailed}</span>
                       </td>
                       <td className="px-3 py-2.5 text-right font-mono font-bold text-emerald-700 tabular-nums">
                         {row.totalEnsured}

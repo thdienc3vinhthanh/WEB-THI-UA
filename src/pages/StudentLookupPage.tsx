@@ -289,11 +289,23 @@ export function StudentLookupPage() {
                     ) : (
                       studentViolations.map((v) => {
                         const wk = weeks.find((w) => w.id === v.weekId);
+                        const isWeeklySummaryOnly =
+                          (v.notes || '').includes('Tổng hợp tuần') ||
+                          (v.notes || '').includes('không có ngày/buổi');
                         return (
                           <tr key={v.id}>
-                            <td className="px-3 py-2 font-mono">{formatDateDDMMYYYY(v.date)}</td>
+                            <td className="px-3 py-2 font-mono">
+                              {isWeeklySummaryOnly ? 'Tổng hợp tuần' : formatDateDDMMYYYY(v.date)}
+                            </td>
                             <td className="px-3 py-2">{wk?.name || v.weekId}</td>
-                            <td className="px-3 py-2 font-medium">{v.violationTypeName}</td>
+                            <td className="px-3 py-2 font-medium">
+                              {v.violationTypeName}
+                              {v.needsConfirmation && (
+                                <span className="ml-1.5 px-1.5 py-0.5 bg-amber-100 text-amber-800 rounded text-[10px] font-semibold">
+                                  Chờ xác nhận
+                                </span>
+                              )}
+                            </td>
                             <td className="px-3 py-2 text-right font-mono tabular-nums">{v.count}</td>
                             <td className="px-3 py-2 text-right font-mono font-bold text-red-600 tabular-nums">
                               {v.totalPoints}

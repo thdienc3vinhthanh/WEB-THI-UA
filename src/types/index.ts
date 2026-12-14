@@ -5,9 +5,10 @@ export type StudentStatus = 'active' | 'transferred' | 'dropped';
 export type WeekStatus = 'not_started' | 'in_progress' | 'finalized';
 export type CleaningCategory =
   | 'classroom'
-  | 'hallway'
   | 'weekend_cleaning'
   | 'flowerbed'
+  | 'volunteer_labor'
+  | 'hallway'
   | 'assigned_area'
   | 'campus_landscape';
 export type CleaningStatus = 'ensured' | 'not_ensured' | 'not_checked';
@@ -306,9 +307,17 @@ export interface ImportLog {
   fileName: string;
   importType: 'students' | 'historical_scores';
   sheetNames?: string[];
+  schoolYearId?: string;
+  weekNumbers?: number[];
   importedCount: number;
   skippedDuplicates?: number;
   pendingConfirmationCount?: number;
+  errorCount?: number;
+  batchId?: string;
+  manifestJson?: string;
+  notes?: string;
+  rolledBack?: boolean;
+  rolledBackAt?: string;
   importedByUid: string;
   importedByName?: string;
   createdAt?: string;

@@ -134,28 +134,29 @@ export function StudentsPage() {
     }
 
     const id = editingStudent ? editingStudent.id : makeSafeId(`stu_${cleanCode}`);
+    const existingRecord = editingStudent || students.find((s) => s.id === id);
     const payload: Student = {
       id,
-      studentCode: cleanCode,
-      fullName: cleanName,
-      normalizedName: removeVietnameseTones(cleanName),
-      dateOfBirth: cleanDob,
+      studentCode: cleanCode.slice(0, 40),
+      fullName: cleanName.slice(0, 120),
+      normalizedName: (removeVietnameseTones(cleanName) || cleanName).slice(0, 120),
+      dateOfBirth: cleanDob.slice(0, 20),
       classId: cls.id,
-      className: cls.name,
+      className: cls.name.slice(0, 20),
       grade: cls.grade,
       status: formStatus,
-      schoolYearId: settings.currentSchoolYearId,
+      schoolYearId: settings.currentSchoolYearId || 'sy_2026_2027',
       deleted: false,
-      createdAt: editingStudent?.createdAt,
+      createdAt: existingRecord?.createdAt,
     };
 
     try {
       await upsertDocument(
         'students',
         payload,
-        `${editingStudent ? 'Cập nhật' : 'Thêm'} học sinh ${cleanName} (${cls.name})`,
-        !editingStudent,
-        editingStudent ? (editingStudent as unknown as Record<string, unknown>) : undefined
+        `${existingRecord ? 'Cập nhật' : 'Thêm'} học sinh ${cleanName} (${cls.name})`,
+        !existingRecord,
+        existingRecord ? (existingRecord as unknown as Record<string, unknown>) : undefined
       );
       const updatedList = editingStudent
         ? students.map((s) => (s.id === id ? payload : s))

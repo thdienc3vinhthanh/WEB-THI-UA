@@ -1,12 +1,7 @@
 import React, { useMemo, useState } from 'react';
-import {
-  AlertTriangle,
-  CheckCircle2,
-  Download,
-  FileSpreadsheet,
-  Upload,
-} from 'lucide-react';
+import { Download } from 'lucide-react';
 import { AccessGate } from '../components/AccessGate';
+import { HistoricalImportPanel } from '../components/HistoricalImportPanel';
 import { useApp } from '../contexts/AppContext';
 import {
   exportActivitiesExcel,
@@ -15,11 +10,9 @@ import {
   exportViolationsExcel,
   exportWeeklySummaryExcel,
 } from '../services/excelExport';
-import { analyzeHistoricalExcelWorkbook, HistoricalImportPreview } from '../services/excelImport';
-import { saveWeeklyResultsBatch, upsertDocument } from '../services/firestoreService';
 import { computeClassWeeklyResult, rankWeeklyResultsByGrade } from '../services/scoring';
-import { GradeLevel, ViolationRecord } from '../types';
-import { formatDateDDMMYYYY, getNowISO, getTodayISO_VN, makeSafeId } from '../utils/vietnamese';
+import { GradeLevel } from '../types';
+import { formatDateDDMMYYYY, getTodayISO_VN } from '../utils/vietnamese';
 
 type ExportType =
   | 'daily_violations'
@@ -37,8 +30,6 @@ export function ExcelCenterPage() {
   const {
     effectiveRole,
     assignedClassIds,
-    firebaseUser,
-    userAccount,
     settings,
     classes,
     students,
@@ -70,18 +61,6 @@ export function ExcelCenterPage() {
   const [expStudentId, setExpStudentId] = useState('');
   const [exporting, setExporting] = useState(false);
 
-  // Historical Import Wizard state (Steps 1 -> 7)
-  const [importStep, setImportStep] = useState<number>(1);
-  const [preview, setPreview] = useState<HistoricalImportPreview | null>(null);
-  const [selectedSheets, setSelectedSheets] = useState<Record<string, boolean>>({});
-  const [importing, setImporting] = useState(false);
-  const [importDoneSummary, setImportDoneSummary] = useState<{
-    weeksImported: number;
-    resultsImported: number;
-    pendingViolations: number;
-    teachersImported: number;
-  } | null>(null);
-
   if (effectiveRole === 'public') {
     return (
       <AccessGate
@@ -104,11 +83,6 @@ export function ExcelCenterPage() {
   }, [isAdmin, allowedClasses, scopeMode, classes, selectedGrade, selectedClassIds]);
 
   const targetClassIdSet = useMemo(() => new Set(targetClasses.map((c) => c.id)), [targetClasses]);
-
-  const pendingConfirmViolations = useMemo(
-    () => violations.filter((v) => !v.deleted && v.needsConfirmation),
-    [violations]
-  );
 
   const handleRunExport = async () => {
     setExporting(true);
@@ -251,133 +225,6 @@ export function ExcelCenterPage() {
     } finally {
       setExporting(false);
     }
-  };
-
-  // Historical Excel Handlers
-  const handleSelectHistoricalFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file || !firebaseUser) return;
-    try {
-      const buf = await file.arrayBuffer();
-      const parsed = analyzeHistoricalExcelWorkbook(
-        buf,
-        file.name,
-        classes,
-        students,
-        settings.currentSchoolYearId,
-        weeklyResults,
-        firebaseUser.uid
-      );
-      setPreview(parsed);
-      const selMap: Record<string, boolean> = {};
-      for (const s of parsed.sheets) {
-        selMap[s.sheetName] = s.selected;
-      }
-      setSelectedSheets(selMap);
-      setImportStep(2);
-      setImportDoneSummary(null);
-    } catch (err) {
-      showToast(`Lỗi đọc file Excel: ${err instanceof Error ? err.message : ''}`, 'error');
-    } finally {
-      e.target.value = '';
-    }
-  };
-
-  const handleCommitHistoricalImport = async () => {
-    if (!preview || !firebaseUser) return;
-    setImporting(true);
-    try {
-      const activeSheetWeekNumbers = new Set(
-        preview.sheets
-          .filter((s) => s.type === 'week' && selectedSheets[s.sheetName] && s.weekNumber)
-          .map((s) => s.weekNumber!)
-      );
-
-      const weeksToSave = preview.weeks.filter((w) => activeSheetWeekNumbers.has(w.weekNumber));
-      for (const wk of weeksToSave) {
-        await upsertDocument('weeks', wk, undefined, false);
-      }
-
-      const resultsToSave = preview.weeklyResults.filter((r) =>
-        activeSheetWeekNumbers.has(r.weekNumber)
-      );
-      if (resultsToSave.length > 0) {
-        await saveWeeklyResultsBatch(resultsToSave);
-      }
-
-      // Save extracted student violation notes (with includedInDayTotal: false so never double-counted)
-      const violsToSave = preview.extractedViolations.filter((v) =>
-        weeksToSave.some((w) => w.id === v.weekId)
-      );
-      for (const v of violsToSave) {
-        await upsertDocument('violations', v, undefined, false);
-      }
-
-      // Import GVCN if sheet selected
-      let teachersImported = 0;
-      const gvcnSelected = preview.sheets.some((s) => s.type === 'gvcn' && selectedSheets[s.sheetName]);
-      if (gvcnSelected) {
-        for (const t of preview.teachers) {
-          await upsertDocument('teachers', t, undefined, false);
-          for (const cid of t.assignedClassIds) {
-            const cls = classes.find((c) => c.id === cid);
-            if (cls) {
-              await upsertDocument('classes', { ...cls, homeroomTeacherName: t.fullName }, undefined, false);
-            }
-          }
-          teachersImported += 1;
-        }
-      }
-
-      await upsertDocument(
-        'import_logs',
-        {
-          id: makeSafeId(`imp_${Date.now()}`),
-          fileName: preview.fileName,
-          importType: 'historical_scores',
-          sheetNames: preview.sheets.filter((s) => selectedSheets[s.sheetName]).map((s) => s.sheetName),
-          importedCount: resultsToSave.length,
-          skippedDuplicates: preview.duplicateSkippedCount,
-          pendingConfirmationCount: preview.pendingConfirmationCount,
-          importedByUid: firebaseUser.uid,
-          importedByName: userAccount?.displayName || firebaseUser.displayName || 'Admin',
-          createdAt: getNowISO(),
-        },
-        `Nhập dữ liệu lịch sử từ file ${preview.fileName}`,
-        true
-      );
-
-      setImportDoneSummary({
-        weeksImported: weeksToSave.length,
-        resultsImported: resultsToSave.length,
-        pendingViolations: violsToSave.filter((v) => v.needsConfirmation).length,
-        teachersImported,
-      });
-      setImportStep(7);
-      showToast('Đã nhập dữ liệu lịch sử thành công và đối chiếu không trùng lặp!');
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Lỗi khi lưu dữ liệu lịch sử.', 'error');
-    } finally {
-      setImporting(false);
-    }
-  };
-
-  const handleConfirmPendingViolation = async (v: ViolationRecord, studentId: string) => {
-    const stu = students.find((s) => s.id === studentId);
-    if (!stu) return;
-    await upsertDocument(
-      'violations',
-      {
-        ...v,
-        studentId: stu.id,
-        studentCode: stu.studentCode,
-        studentName: stu.fullName,
-        needsConfirmation: false,
-      },
-      `Xác nhận học sinh ${stu.fullName} cho bản ghi lịch sử`,
-      false
-    );
-    showToast(`Đã xác nhận học sinh ${stu.fullName}.`);
   };
 
   return (
@@ -590,228 +437,7 @@ export function ExcelCenterPage() {
           </div>
         </div>
       ) : (
-        /* Historical Excel Import 7-step Wizard */
-        <div className="space-y-6">
-          <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-5">
-            <div className="flex flex-wrap items-center gap-2 text-xs font-semibold">
-              {[
-                '1. Chọn file',
-                '2. Phân tích sheet',
-                '3. Xem trước',
-                '4. Kiểm tra trùng lặp',
-                '5. Xác nhận nội dung',
-                '6. Nhập dữ liệu',
-                '7. Đối chiếu điểm gốc',
-              ].map((lbl, idx) => {
-                const stepNum = idx + 1;
-                const active = importStep >= stepNum;
-                return (
-                  <span
-                    key={lbl}
-                    className={`px-2.5 py-1 rounded-md ${
-                      active ? 'bg-blue-700 text-white' : 'bg-slate-100 text-slate-500'
-                    }`}
-                  >
-                    {lbl}
-                  </span>
-                );
-              })}
-            </div>
-
-            <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div className="text-xs text-slate-700 space-y-1">
-                <div className="font-bold text-slate-900 text-sm">
-                  Nhập file SỔ ĐIỂM DANH_ĐẦY ĐỦ TÊN.xlsx
-                </div>
-                <p>
-                  Hệ thống tự động nhận diện cấu trúc từng sheet (TUẦN 01–15, GVCN), bỏ qua TUẦN 09 nếu không có, tự động loại sheet trùng <code>điểm T14</code>, không nhân đôi điểm trừ và giữ nguyên văn bản gốc cần Admin xác nhận.
-                </p>
-              </div>
-
-              <label className="inline-flex items-center gap-2 px-4 py-2.5 bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold rounded-lg cursor-pointer shrink-0">
-                <Upload className="w-4 h-4" />
-                Chọn file Excel lịch sử
-                <input
-                  type="file"
-                  accept=".xls,.xlsx"
-                  onChange={handleSelectHistoricalFile}
-                  className="hidden"
-                />
-              </label>
-            </div>
-
-            {preview && (
-              <div className="space-y-4">
-                {preview.warnings.length > 0 && (
-                  <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-900 space-y-1">
-                    <div className="font-bold flex items-center gap-1.5">
-                      <AlertTriangle className="w-4 h-4" />
-                      Lưu ý kiểm tra dữ liệu trùng lặp & cấu trúc đặc biệt:
-                    </div>
-                    {preview.warnings.map((w, i) => (
-                      <div key={i}>{w}</div>
-                    ))}
-                    <div>
-                      Bản ghi đã có sẵn (cập nhật ghi đè không trùng): <strong>{preview.duplicateSkippedCount}</strong> · Bản ghi cá nhân cần xác nhận tên/lỗi: <strong>{preview.pendingConfirmationCount}</strong>
-                    </div>
-                  </div>
-                )}
-
-                <div>
-                  <h4 className="text-xs font-bold text-slate-700 mb-2">
-                    Danh sách sheet phân tích được trong "{preview.fileName}" ({preview.sheets.length} sheet)
-                  </h4>
-                  <div className="border border-slate-200 rounded-lg overflow-hidden">
-                    <table className="w-full text-xs text-left">
-                      <thead className="bg-slate-50 border-b border-slate-200 font-semibold text-slate-600">
-                        <tr>
-                          <th className="px-3 py-2 text-center">Nhập</th>
-                          <th className="px-3 py-2">Tên sheet</th>
-                          <th className="px-3 py-2">Phân loại</th>
-                          <th className="px-3 py-2">Cấu trúc cột</th>
-                          <th className="px-3 py-2">Ghi chú phân tích</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {preview.sheets.map((s) => (
-                          <tr key={s.sheetName} className={s.type === 'duplicate_ignored' ? 'bg-amber-50/60' : ''}>
-                            <td className="px-3 py-2 text-center">
-                              <input
-                                type="checkbox"
-                                disabled={s.type === 'duplicate_ignored' || s.type === 'unknown'}
-                                checked={Boolean(selectedSheets[s.sheetName])}
-                                onChange={(e) =>
-                                  setSelectedSheets((prev) => ({
-                                    ...prev,
-                                    [s.sheetName]: e.target.checked,
-                                  }))
-                                }
-                              />
-                            </td>
-                            <td className="px-3 py-2 font-bold">{s.sheetName}</td>
-                            <td className="px-3 py-2">{s.type}</td>
-                            <td className="px-3 py-2 font-mono">{s.detectedColumns}</td>
-                            <td className="px-3 py-2 text-slate-600">{s.statusNote}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-
-                {/* Preview first 15 weekly result rows */}
-                <div>
-                  <h4 className="text-xs font-bold text-slate-700 mb-2">
-                    Xem trước kết quả tổng hợp đối chiếu điểm gốc ({preview.weeklyResults.length} dòng lớp-tuần)
-                  </h4>
-                  <div className="border border-slate-200 rounded-lg overflow-hidden max-h-64 overflow-y-auto">
-                    <table className="w-full text-xs text-left">
-                      <thead className="bg-slate-50 border-b border-slate-200 font-semibold sticky top-0">
-                        <tr>
-                          <th className="px-3 py-2">Tuần</th>
-                          <th className="px-3 py-2">Lớp</th>
-                          <th className="px-3 py-2 text-right">Điểm ngày</th>
-                          <th className="px-3 py-2 text-right">Vệ sinh</th>
-                          <th className="px-3 py-2 text-right">Bồn hoa</th>
-                          <th className="px-3 py-2 text-right">Chủ điểm</th>
-                          <th className="px-3 py-2 text-right">Tổng điểm gốc</th>
-                          <th className="px-3 py-2 text-center">Hạng gốc</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {preview.weeklyResults.slice(0, 40).map((r) => (
-                          <tr key={r.id}>
-                            <td className="px-3 py-1.5">Tuần {r.weekNumber}</td>
-                            <td className="px-3 py-1.5 font-bold">{r.className}</td>
-                            <td className="px-3 py-1.5 text-right font-mono">{r.dailyViolationTotal}</td>
-                            <td className="px-3 py-1.5 text-right font-mono">{r.weekendCleaningScore}</td>
-                            <td className="px-3 py-1.5 text-right font-mono">{r.flowerbedScore}</td>
-                            <td className="px-3 py-1.5 text-right font-mono">{r.themeScore}</td>
-                            <td className="px-3 py-1.5 text-right font-mono font-bold text-blue-700">{r.totalScore}</td>
-                            <td className="px-3 py-1.5 text-center font-mono">{r.rank}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-
-                <div className="flex justify-end gap-2.5 pt-2">
-                  <button
-                    type="button"
-                    disabled={importing}
-                    onClick={handleCommitHistoricalImport}
-                    className="inline-flex items-center gap-2 px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold rounded-lg"
-                  >
-                    <FileSpreadsheet className="w-4 h-4" />
-                    {importing ? 'Đang nhập dữ liệu...' : 'Xác nhận nhập dữ liệu lịch sử'}
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {importDoneSummary && (
-              <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-lg text-xs text-emerald-900 space-y-1">
-                <div className="font-bold flex items-center gap-1.5 text-sm">
-                  <CheckCircle2 className="w-4 h-4" />
-                  Hoàn tất nhập và đối chiếu dữ liệu lịch sử!
-                </div>
-                <div>
-                  Đã lưu {importDoneSummary.weeksImported} tuần · {importDoneSummary.resultsImported} bảng điểm lớp-tuần · {importDoneSummary.teachersImported} GVCN · {importDoneSummary.pendingViolations} bản ghi chi tiết chờ xác nhận tên học sinh.
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* Admin Confirmation Queue for Ambiguous Imported Records */}
-          {pendingConfirmViolations.length > 0 && (
-            <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
-              <h3 className="text-sm font-bold text-slate-900">
-                Danh sách nội dung lịch sử chờ Admin xác nhận ({pendingConfirmViolations.length} bản ghi)
-              </h3>
-              <div className="overflow-x-auto max-h-80">
-                <table className="w-full text-xs text-left">
-                  <thead className="bg-slate-50 border-b border-slate-200 font-semibold">
-                    <tr>
-                      <th className="px-3 py-2">Tuần</th>
-                      <th className="px-3 py-2">Lớp</th>
-                      <th className="px-3 py-2">Nội dung gốc trong Excel</th>
-                      <th className="px-3 py-2">Gán đúng học sinh</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {pendingConfirmViolations.slice(0, 50).map((v) => {
-                      const clsStudents = students.filter((s) => !s.deleted && s.classId === v.classId);
-                      return (
-                        <tr key={v.id}>
-                          <td className="px-3 py-2">{v.weekId}</td>
-                          <td className="px-3 py-2 font-bold">{v.className}</td>
-                          <td className="px-3 py-2 text-slate-700">{v.rawText || v.studentName}</td>
-                          <td className="px-3 py-2">
-                            <select
-                              defaultValue=""
-                              onChange={(e) => {
-                                if (e.target.value) handleConfirmPendingViolation(v, e.target.value);
-                              }}
-                              className="px-2 py-1 border border-slate-300 rounded bg-white"
-                            >
-                              <option value="">-- Chọn HS lớp {v.className} --</option>
-                              {clsStudents.map((s) => (
-                                <option key={s.id} value={s.id}>
-                                  {s.fullName} ({s.studentCode})
-                                </option>
-                              ))}
-                            </select>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          )}
-        </div>
+        <HistoricalImportPanel />
       )}
     </div>
   );

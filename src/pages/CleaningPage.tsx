@@ -7,12 +7,10 @@ import { CleaningCategory, CleaningRecord, CleaningStatus } from '../types';
 import { findWeekForDate, formatDateDDMMYYYY, getTodayISO_VN, makeSafeId } from '../utils/vietnamese';
 
 const CATEGORIES: Array<{ id: CleaningCategory; label: string }> = [
-  { id: 'classroom', label: '1. Vệ sinh phòng học hằng ngày' },
-  { id: 'hallway', label: '2. Vệ sinh hành lang' },
-  { id: 'weekend_cleaning', label: '3. Vệ sinh cuối tuần' },
-  { id: 'flowerbed', label: '4. Làm cỏ và chăm sóc bồn hoa' },
-  { id: 'assigned_area', label: '5. Vệ sinh khu vực được phân công' },
-  { id: 'campus_landscape', label: '6. Giữ gìn cảnh quan trường học' },
+  { id: 'classroom', label: '1. Vệ sinh lớp học hằng ngày' },
+  { id: 'weekend_cleaning', label: '2. Vệ sinh cuối tuần' },
+  { id: 'flowerbed', label: '3. Làm cỏ và chăm sóc bồn hoa' },
+  { id: 'volunteer_labor', label: '4. Lao động Tình nguyện' },
 ];
 
 interface CleaningDraft {
@@ -36,7 +34,7 @@ export function CleaningPage() {
 
   const isAdmin = effectiveRole === 'admin';
   const [date, setDate] = useState(getTodayISO_VN());
-  const [category, setCategory] = useState<CleaningCategory>('weekend_cleaning');
+  const [category, setCategory] = useState<CleaningCategory>('classroom');
   const [inspectorName, setInspectorName] = useState(userAccount?.displayName || 'Đoàn trường');
   const [drafts, setDrafts] = useState<Record<string, CleaningDraft>>({});
   const [saving, setSaving] = useState(false);
@@ -49,12 +47,14 @@ export function CleaningPage() {
   const ensuredDefaultPts = useMemo(() => {
     if (category === 'flowerbed') return detectedWeek?.flowerbedPointsEnsured ?? 10;
     if (category === 'weekend_cleaning') return detectedWeek?.cleaningPointsEnsured ?? 10;
+    if (category === 'volunteer_labor') return 10;
     return 5;
   }, [category, detectedWeek]);
 
   const notEnsuredDefaultPts = useMemo(() => {
     if (category === 'flowerbed') return detectedWeek?.flowerbedPointsNotEnsured ?? -10;
     if (category === 'weekend_cleaning') return detectedWeek?.cleaningPointsNotEnsured ?? -10;
+    if (category === 'volunteer_labor') return -10;
     return -5;
   }, [category, detectedWeek]);
 
@@ -146,9 +146,9 @@ export function CleaningPage() {
           category,
           status: d.status,
           points: d.status === 'not_checked' ? 0 : Number(d.points) || 0,
-          notes: d.notes.trim(),
-          evidenceNote: d.evidenceNote.trim(),
-          inspectorName: inspectorName.trim() || 'Đoàn trường',
+          notes: d.notes.trim().slice(0, 400),
+          evidenceNote: d.evidenceNote.trim().slice(0, 300),
+          inspectorName: (inspectorName.trim() || 'Đoàn trường').slice(0, 120),
           recordedByUid: firebaseUser.uid,
           deleted: false,
         };

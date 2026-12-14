@@ -401,10 +401,11 @@ export async function exportCleaningExcel(params: {
   const sheet = wb.addWorksheet('Vệ sinh - Bồn hoa');
 
   const categoryLabels: Record<string, string> = {
-    classroom: 'Vệ sinh phòng học',
-    hallway: 'Vệ sinh hành lang',
+    classroom: 'Vệ sinh lớp học hằng ngày',
     weekend_cleaning: 'Vệ sinh cuối tuần',
-    flowerbed: 'Làm cỏ & bồn hoa',
+    flowerbed: 'Làm cỏ và chăm sóc bồn hoa',
+    volunteer_labor: 'Lao động Tình nguyện',
+    hallway: 'Vệ sinh hành lang',
     assigned_area: 'Khu vực phân công',
     campus_landscape: 'Cảnh quan trường học',
   };
@@ -571,3 +572,56 @@ export async function exportStudentsExcel(params: {
   ];
   await downloadWorkbook(wb, fileName);
 }
+
+/**
+ * Helper: Download clean Excel template for importing historical Weeks 01–14 Scores & Ranks
+ */
+export async function exportHistoricalTemplateExcel(params: {
+  settings: SettingPublic;
+  classes: SchoolClass[];
+  maxWeek?: number;
+}) {
+  const { settings, classes, maxWeek = 14 } = params;
+  const wb = new ExcelJS.Workbook();
+  const sheet = wb.addWorksheet('Tong_hop_Tuan_1_14');
+
+  const weekCols: string[] = [];
+  for (let w = 1; w <= maxWeek; w += 1) {
+    weekCols.push(`T${w} Điểm`, `T${w} Hạng`);
+  }
+  const headers = ['STT', 'Lớp', 'Khối', ...weekCols];
+
+  applyStandardHeader(
+    sheet,
+    settings,
+    `MẪU ĐỒNG BỘ ĐIỂM SỐ VÀ HẠNG THI ĐUA (TUẦN 01 – TUẦN ${String(maxWeek).padStart(2, '0')})`,
+    'Hướng dẫn: Nhập điểm tổng và hạng từng tuần của mỗi lớp vào các cột tương ứng (có thể bỏ trống tuần chưa có), sau đó tải file lên mục Nhập dữ liệu lịch sử.',
+    headers.length
+  );
+
+  const hRow = sheet.getRow(5);
+  hRow.values = headers;
+  styleTableHeaderRow(hRow);
+
+  classes.forEach((cls, idx) => {
+    const row = sheet.getRow(6 + idx);
+    row.values = [
+      idx + 1,
+      cls.name,
+      `Khối ${cls.grade}`,
+      ...weekCols.map(() => ''),
+    ];
+    const numCols = Array.from({ length: weekCols.length }, (_, i) => i + 4);
+    styleDataRow(row, numCols, [1, 2, 3]);
+  });
+
+  sheet.columns = headers.map((_, idx) => {
+    if (idx === 0) return { width: 6 };
+    if (idx === 1) return { width: 10 };
+    if (idx === 2) return { width: 10 };
+    return { width: 10 };
+  });
+
+  await downloadWorkbook(wb, `Mau_dong_bo_diem_hang_Tuan_01_${String(maxWeek).padStart(2, '0')}.xlsx`);
+}
+

@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import { collection, doc, getDoc, getDocs, limit, onSnapshot, query, where } from 'firebase/firestore';
 import {
@@ -33,7 +33,7 @@ import {
   WeeklyTheme,
 } from '../types';
 import { auth, db, handleFirestoreError, OperationType, signOutUser, testConnection } from '../services/firebase';
-import { bootstrapSchoolDataIfEmpty, resolveOrCreateUserAccount } from '../services/firestoreService';
+import { bootstrapSchoolDataIfEmpty, resolveOrCreateUserAccount, syncDefaultWeeklyThemes } from '../services/firestoreService';
 
 interface AppContextValue {
   authReady: boolean;
@@ -106,6 +106,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [feedbacks, setFeedbacks] = useState<TeacherFeedback[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
   const [importLogs, setImportLogs] = useState<ImportLog[]>([]);
+  const themesLoadedFromDbRef = useRef(false);
+  const autoSyncedThemesRef = useRef(false);
+  const hasSettingsInDbRef = useRef(false);
 
   const showToast = useCallback((message: string, type: 'success' | 'error' | 'info' = 'success') => {
     setToast({ message, type });
@@ -156,6 +159,22 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [role, userAccount]
   );
 
+  // One-time sync if Firestore still holds legacy default weekly theme titles
+  useEffect(() => {
+    if (!authReady || effectiveRole !== 'admin') return;
+    if (!themesLoadedFromDbRef.current || autoSyncedThemesRef.current) return;
+    const legacyTitles = new Set([
+      'Chủ điểm 1: Chuyên cần',
+      'Chủ điểm 2: Vệ sinh trường lớp',
+      'Chủ điểm 3: Đồng phục và giờ giấc',
+      'Chủ điểm 4: Sổ đầu bài tốt',
+    ]);
+    if (weeklyThemes.some((t) => legacyTitles.has(t.title))) {
+      autoSyncedThemesRef.current = true;
+      void syncDefaultWeeklyThemes(weeks);
+    }
+  }, [authReady, effectiveRole, weeklyThemes, weeks]);
+
   // Subscribe to Public Collections (safe for all users including anonymous Normal Mode)
   useEffect(() => {
     if (!authReady) return;
@@ -165,6 +184,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       doc(db, 'settings', 'public_config'),
       (snap) => {
         if (snap.exists()) {
+          hasSettingsInDbRef.current = true;
           setSettings({ id: snap.id, ...(snap.data() as Omit<SettingPublic, 'id'>) });
         }
       },
@@ -196,7 +216,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const unsubWeeks = onSnapshot(
       query(collection(db, 'weeks'), limit(100)),
       (snap) => {
-        if (!snap.empty) {
+        if (!snap.empty || hasSettingsInDbRef.current) {
           const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<CompetitionWeek, 'id'>) }));
           list.sort((a, b) => a.weekNumber - b.weekNumber);
           setWeeks(list);
@@ -208,8 +228,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const unsubThemes = onSnapshot(
       query(collection(db, 'weekly_themes'), limit(100)),
       (snap) => {
-        if (!snap.empty) {
-          setWeeklyThemes(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<WeeklyTheme, 'id'>) })));
+        if (!snap.empty || hasSettingsInDbRef.current) {
+          const list = snap.docs
+            .map((d) => ({ id: d.id, ...(d.data() as Omit<WeeklyTheme, 'id'>) }))
+            .filter((t) => !t.deleted)
+            .sort((a, b) => a.id.localeCompare(b.id));
+          setWeeklyThemes(list);
+          themesLoadedFromDbRef.current = true;
         }
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'weekly_themes')
@@ -218,7 +243,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const unsubVTypes = onSnapshot(
       query(collection(db, 'violation_types'), limit(100)),
       (snap) => {
-        if (!snap.empty) {
+        if (!snap.empty || hasSettingsInDbRef.current) {
           const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ViolationType, 'id'>) }));
           list.sort((a, b) => (a.order || 99) - (b.order || 99));
           setViolationTypes(list);
@@ -252,7 +277,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (!authReady) return;
     if (effectiveRole === 'admin') {
       return onSnapshot(
-        query(collection(db, 'weekly_results'), limit(2000)),
+        query(collection(db, 'weekly_results'), limit(3000)),
         (snap) => {
           setWeeklyResults(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<WeeklyResult, 'id'>) })));
         },
@@ -261,7 +286,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
 
     // Public or GVCN: read published results
-    const qPub = query(collection(db, 'weekly_results'), where('published', '==', true), limit(2000));
+    const qPub = query(collection(db, 'weekly_results'), where('published', '==', true), limit(3000));
     return onSnapshot(
       qPub,
       (snap) => {
@@ -314,7 +339,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
     unsubs.push(
       onSnapshot(
-        buildScopedQuery('violations', 3000),
+        buildScopedQuery('violations', 6000),
         (snap) => setViolations(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ViolationRecord, 'id'>) }))),
         (err) => handleFirestoreError(err, OperationType.LIST, 'violations')
       )
@@ -322,7 +347,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
     unsubs.push(
       onSnapshot(
-        buildScopedQuery('lesson_records', 2000),
+        buildScopedQuery('lesson_records', 5000),
         (snap) => setLessonRecords(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<LessonRecord, 'id'>) }))),
         (err) => handleFirestoreError(err, OperationType.LIST, 'lesson_records')
       )
@@ -330,7 +355,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
     unsubs.push(
       onSnapshot(
-        buildScopedQuery('cleaning_records', 2000),
+        buildScopedQuery('cleaning_records', 4000),
         (snap) => setCleaningRecords(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<CleaningRecord, 'id'>) }))),
         (err) => handleFirestoreError(err, OperationType.LIST, 'cleaning_records')
       )
@@ -346,7 +371,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
     unsubs.push(
       onSnapshot(
-        buildScopedQuery('bonus_records', 1500),
+        buildScopedQuery('bonus_records', 3000),
         (snap) => setBonusRecords(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<BonusRecord, 'id'>) }))),
         (err) => handleFirestoreError(err, OperationType.LIST, 'bonus_records')
       )

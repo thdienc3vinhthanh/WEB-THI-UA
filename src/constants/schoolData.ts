@@ -2,6 +2,7 @@ import {
   CompetitionWeek,
   GradeLevel,
   SchoolClass,
+  SchoolYear,
   SettingPublic,
   ViolationType,
   WeeklyTheme,
@@ -11,6 +12,15 @@ import { buildCompetitionWeekDays } from '../utils/vietnamese';
 export const BOOTSTRAP_ADMIN_EMAIL = 'th_dien.c3vinhthanh@cantho.edu.vn';
 export const DEFAULT_SCHOOL_YEAR_ID = 'sy_2026_2027';
 export const DEFAULT_SCHOOL_YEAR_LABEL = '2026 - 2027';
+
+export const PRESET_SCHOOL_YEARS: SchoolYear[] = [
+  { id: 'sy_2026_2027', name: '2026 - 2027', startDate: '2026-09-05', endDate: '2027-05-31', isActive: true },
+  { id: 'sy_2027_2028', name: '2027 - 2028', startDate: '2027-09-05', endDate: '2028-05-31', isActive: false },
+  { id: 'sy_2028_2029', name: '2028 - 2029', startDate: '2028-09-05', endDate: '2029-05-31', isActive: false },
+  { id: 'sy_2029_2030', name: '2029 - 2030', startDate: '2029-09-05', endDate: '2030-05-31', isActive: false },
+  { id: 'sy_2030_2031', name: '2030 - 2031', startDate: '2030-09-05', endDate: '2031-05-31', isActive: false },
+  { id: 'sy_2031_2032', name: '2031 - 2032', startDate: '2031-09-05', endDate: '2032-05-31', isActive: false },
+];
 
 export const DEFAULT_PUBLIC_SETTINGS: SettingPublic = {
   id: 'public_config',
@@ -174,9 +184,9 @@ export const DEFAULT_VIOLATION_TYPES: ViolationType[] = [
 export const DEFAULT_WEEKLY_THEMES: WeeklyTheme[] = [
   {
     id: 'theme_1',
-    title: 'Chủ điểm 1: Chuyên cần',
-    description: 'Vắng có phép không quá 3 lượt trong tuần (không vắng không phép).',
-    conditionSummary: 'Vắng có phép <= 3 lượt trong tuần: +20 điểm',
+    title: '1. Vắng không quá 3p + 20 điểm/tuần',
+    description: 'Vắng không quá 3 lượt có phép (P) trong tuần và không vắng không phép (K): +20 điểm/tuần.',
+    conditionSummary: 'Vắng không quá 3p + 20 điểm/tuần',
     bonusPoints: 20,
     evaluationMode: 'auto',
     ruleCode: 'max_excused_3',
@@ -184,27 +194,27 @@ export const DEFAULT_WEEKLY_THEMES: WeeklyTheme[] = [
   },
   {
     id: 'theme_2',
-    title: 'Chủ điểm 2: Vệ sinh trường lớp',
-    description: 'Thực hiện tốt vệ sinh trường lớp, phòng học và bồn hoa.',
-    conditionSummary: 'Đảm bảo vệ sinh cuối tuần và bồn hoa: +20 điểm',
+    title: '2. Thực hiện tốt vệ sinh + 20 điểm/tuần',
+    description: 'Thực hiện tốt vệ sinh lớp học hằng ngày, cuối tuần, làm cỏ chăm sóc bồn hoa và lao động tình nguyện: +20 điểm/tuần.',
+    conditionSummary: 'Thực hiện tốt vệ sinh + 20 điểm/tuần',
     bonusPoints: 20,
     evaluationMode: 'auto',
     ruleCode: 'good_cleaning',
   },
   {
     id: 'theme_3',
-    title: 'Chủ điểm 3: Đồng phục và giờ giấc',
-    description: 'Thực hiện tốt đồng phục, phù hiệu, giày dép và giờ giấc đến trường.',
-    conditionSummary: 'Không có vi phạm đồng phục / đi trễ: +20 điểm',
+    title: '3. Thực hiện tốt đồng phục, giờ giấc + 20 điểm/ tuần',
+    description: 'Thực hiện tốt đồng phục, phù hiệu, giày dép và giờ giấc đến trường (không đi trễ): +20 điểm/tuần.',
+    conditionSummary: 'Thực hiện tốt đồng phục, giờ giấc + 20 điểm/ tuần',
     bonusPoints: 20,
     evaluationMode: 'auto',
     ruleCode: 'uniform_and_punctuality',
   },
   {
     id: 'theme_4',
-    title: 'Chủ điểm 4: Sổ đầu bài tốt',
-    description: '100% tiết A (+20đ), có 1 tiết B (+15đ), có 2 tiết B (+10đ).',
-    conditionSummary: '100% tiết A: +20đ · 1 tiết B: +15đ · 2 tiết B: +10đ',
+    title: '4. 100% tiết A + 20 điểm/ tuần; 1 tiết B + 15 điểm/ tuần; 2 tiết B + 10 điểm/ tuần',
+    description: '100% tiết A: +20 điểm/tuần; 1 tiết B: +15 điểm/tuần; 2 tiết B: +10 điểm/tuần (từ 3 tiết B hoặc có tiết C/D: 0 điểm).',
+    conditionSummary: '100% tiết A + 20 điểm/ tuần; 1 tiết B + 15 điểm/ tuần; 2 tiết B + 10 điểm/ tuần',
     bonusPoints: 20,
     evaluationMode: 'auto',
     ruleCode: 'lesson_book_tiered',
@@ -224,7 +234,7 @@ export const DEFAULT_WEEK_15: CompetitionWeek = {
   holidays: [],
   startScore: 200,
   themeId: 'theme_1',
-  themeName: 'Chủ điểm 1: Chuyên cần',
+  themeName: '1. Vắng không quá 3p + 20 điểm/tuần',
   status: 'in_progress',
   published: false,
   isHistorical: false,

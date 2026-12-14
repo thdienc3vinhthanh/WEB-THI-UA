@@ -1,26 +1,35 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Calendar,
   Database,
   Download,
+  Edit2,
+  FileSpreadsheet,
   History,
   ImagePlus,
   Lock,
   Plus,
+  RefreshCw,
   RotateCcw,
+  Save,
   Shield,
   Sliders,
   Trash2,
   Unlock,
   Upload,
   Users,
+  X,
 } from 'lucide-react';
 import { AccessGate } from '../components/AccessGate';
+import { HistoricalImportPanel } from '../components/HistoricalImportPanel';
 import { useApp } from '../contexts/AppContext';
 import {
   exportFullDatabaseBackup,
+  hardDeleteDocument,
+  hardDeleteDocumentsBatch,
   restoreDatabaseFromBackup,
   restoreDocument,
+  syncDefaultWeeklyThemes,
   upsertDocument,
 } from '../services/firestoreService';
 import {
@@ -39,7 +48,7 @@ import {
   makeSafeId,
 } from '../utils/vietnamese';
 
-type SettingsTab = 'weeks' | 'themes' | 'violations' | 'school' | 'accounts' | 'backup';
+type SettingsTab = 'weeks' | 'themes' | 'violations' | 'school' | 'accounts' | 'import_excel' | 'backup';
 
 export function SettingsPage() {
   const {
@@ -68,30 +77,74 @@ export function SettingsPage() {
   const [wkThreshold, setWkThreshold] = useState(150);
   const [wkRequireLastIfNone, setWkRequireLastIfNone] = useState(false);
 
-  // Theme creation form
+  // Week edit form
+  const [editingWeekId, setEditingWeekId] = useState<string | null>(null);
+  const [editWkNumber, setEditWkNumber] = useState(15);
+  const [editWkName, setEditWkName] = useState('');
+  const [editWkStartDate, setEditWkStartDate] = useState('');
+  const [editWkEndDate, setEditWkEndDate] = useState('');
+  const [editWkStartScore, setEditWkStartScore] = useState(200);
+  const [editWkThreshold, setEditWkThreshold] = useState(150);
+  const [editWkThemeId, setEditWkThemeId] = useState('');
+  const [editWkRequireLastIfNone, setEditWkRequireLastIfNone] = useState(false);
+  const [editWkCleaningEnsured, setEditWkCleaningEnsured] = useState(10);
+  const [editWkCleaningNotEnsured, setEditWkCleaningNotEnsured] = useState(-10);
+  const [editWkFlowerEnsured, setEditWkFlowerEnsured] = useState(10);
+  const [editWkFlowerNotEnsured, setEditWkFlowerNotEnsured] = useState(-10);
+
+  // Theme creation / edit form
+  const [editingThemeId, setEditingThemeId] = useState<string | null>(null);
   const [thTitle, setThTitle] = useState('');
   const [thDesc, setThDesc] = useState('');
   const [thBonus, setThBonus] = useState(20);
   const [thMode, setThMode] = useState<'auto' | 'manual'>('manual');
   const [thRuleCode, setThRuleCode] = useState('');
+  const [syncingThemes, setSyncingThemes] = useState(false);
 
-  // Violation type form
+  // Violation type form, inline edit & selection
   const [vtCode, setVtCode] = useState('');
   const [vtName, setVtName] = useState('');
   const [vtPoints, setVtPoints] = useState(-2);
+  const [editingVtId, setEditingVtId] = useState<string | null>(null);
+  const [editVtCode, setEditVtCode] = useState('');
+  const [editVtName, setEditVtName] = useState('');
+  const [editVtPoints, setEditVtPoints] = useState(-2);
+  const [vtDraftPoints, setVtDraftPoints] = useState<Record<string, number>>({});
+  const [selectedVtIds, setSelectedVtIds] = useState<string[]>([]);
+  const [vtDeleteConfirm, setVtDeleteConfirm] = useState<{ ids: string[]; label: string } | null>(null);
+  const [deletingVts, setDeletingVts] = useState(false);
 
   // School settings & announcements
   const [schName, setSchName] = useState(settings.schoolName);
   const [schUnit, setSchUnit] = useState(settings.managingUnit);
   const [schYearLabel, setSchYearLabel] = useState(settings.currentSchoolYearLabel || '2026 - 2027');
+  const [editingAnnId, setEditingAnnId] = useState<string | null>(null);
   const [annTitle, setAnnTitle] = useState('');
   const [annContent, setAnnContent] = useState('');
 
   // Staff Invite / Account form
+  const [editingInviteId, setEditingInviteId] = useState<string | null>(null);
   const [invEmail, setInvEmail] = useState('');
   const [invName, setInvName] = useState('');
   const [invRole, setInvRole] = useState<'gvcn' | 'admin'>('gvcn');
   const [invClassIds, setInvClassIds] = useState<string[]>([]);
+
+  // Generic item deletion confirmation (weeks, themes, announcements, staff invites)
+  const [itemDeleteConfirm, setItemDeleteConfirm] = useState<{
+    type: 'week' | 'theme' | 'announcement' | 'invite';
+    id: string;
+    label: string;
+  } | null>(null);
+  const [deletingItem, setDeletingItem] = useState(false);
+
+  useEffect(() => {
+    setSchName(settings.schoolName);
+    setSchUnit(settings.managingUnit);
+    setSchYearLabel(settings.currentSchoolYearLabel || '2026 - 2027');
+  }, [settings.schoolName, settings.managingUnit, settings.currentSchoolYearLabel]);
+
+  const deletedStudents = useMemo(() => students.filter((s) => s.deleted), [students]);
+  const deletedViolations = useMemo(() => violations.filter((v) => v.deleted), [violations]);
 
   if (effectiveRole !== 'admin') {
     return (
@@ -101,9 +154,6 @@ export function SettingsPage() {
       />
     );
   }
-
-  const deletedStudents = useMemo(() => students.filter((s) => s.deleted), [students]);
-  const deletedViolations = useMemo(() => violations.filter((v) => v.deleted), [violations]);
 
   const handleCreateWeek = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -170,23 +220,153 @@ export function SettingsPage() {
     showToast(`Đã cập nhật lịch ngày ${formatDateDDMMYYYY(dayISO)} trong ${wk.name}.`);
   };
 
-  const handleCreateTheme = async (e: React.FormEvent) => {
+  const handleStartEditWeek = (wk: CompetitionWeek) => {
+    if (wk.status === 'finalized') {
+      showToast(`${wk.name} đã khóa, vui lòng mở khóa trước khi chỉnh sửa.`, 'error');
+      return;
+    }
+    setEditingWeekId(wk.id);
+    setEditWkNumber(wk.weekNumber);
+    setEditWkName(wk.name);
+    setEditWkStartDate(wk.startDate);
+    setEditWkEndDate(wk.endDate);
+    setEditWkStartScore(wk.startScore);
+    setEditWkThreshold(wk.laborPenaltyThreshold ?? 150);
+    setEditWkThemeId(wk.themeId || '');
+    setEditWkRequireLastIfNone(Boolean(wk.requireLastPlaceLaborIfNoneBelow));
+    setEditWkCleaningEnsured(wk.cleaningPointsEnsured ?? 10);
+    setEditWkCleaningNotEnsured(wk.cleaningPointsNotEnsured ?? -10);
+    setEditWkFlowerEnsured(wk.flowerbedPointsEnsured ?? 10);
+    setEditWkFlowerNotEnsured(wk.flowerbedPointsNotEnsured ?? -10);
+  };
+
+  const handleSaveEditWeek = async (wk: CompetitionWeek) => {
+    if (wk.status === 'finalized') {
+      showToast(`${wk.name} đã khóa, vui lòng mở khóa trước khi lưu.`, 'error');
+      return;
+    }
+    if (!editWkName.trim() || !editWkStartDate || !editWkEndDate) {
+      showToast('Vui lòng nhập đầy đủ tên tuần và thời gian.', 'error');
+      return;
+    }
+    const rebuilt = buildCompetitionWeekDays(editWkStartDate, editWkEndDate);
+    const holidays = wk.holidays || [];
+    const nextActiveDays = rebuilt.activeDays.filter((d) => !holidays.includes(d));
+    const theme = weeklyThemes.find((t) => t.id === editWkThemeId);
+
+    const updatedWeek: CompetitionWeek = {
+      ...wk,
+      weekNumber: Math.max(1, Math.min(60, Number(editWkNumber) || wk.weekNumber)),
+      name: editWkName.trim().slice(0, 100),
+      startDate: editWkStartDate,
+      endDate: rebuilt.endDate,
+      activeDays: nextActiveDays,
+      startScore: Number(editWkStartScore) || 200,
+      laborPenaltyThreshold: Number(editWkThreshold) || 150,
+      requireLastPlaceLaborIfNoneBelow: editWkRequireLastIfNone,
+      themeId: theme?.id || '',
+      themeName: (theme?.title || '').slice(0, 200),
+      cleaningPointsEnsured: Number(editWkCleaningEnsured),
+      cleaningPointsNotEnsured: Number(editWkCleaningNotEnsured),
+      flowerbedPointsEnsured: Number(editWkFlowerEnsured),
+      flowerbedPointsNotEnsured: Number(editWkFlowerNotEnsured),
+    };
+
+    try {
+      await upsertDocument('weeks', updatedWeek, `Cập nhật ${updatedWeek.name}`, false);
+      setEditingWeekId(null);
+      showToast(`Đã lưu thay đổi cho ${updatedWeek.name}.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Lỗi khi lưu thay đổi tuần thi đua.', 'error');
+    }
+  };
+
+  const handleUpdateWeekTheme = async (wk: CompetitionWeek, nextThemeId: string) => {
+    if (wk.status === 'finalized') {
+      showToast(`${wk.name} đã khóa, vui lòng mở khóa trước khi đổi chủ điểm.`, 'error');
+      return;
+    }
+    const theme = weeklyThemes.find((t) => t.id === nextThemeId);
+    await upsertDocument(
+      'weeks',
+      {
+        ...wk,
+        themeId: theme?.id || '',
+        themeName: (theme?.title || '').slice(0, 200),
+      },
+      `Cập nhật chủ điểm ${wk.name}: ${theme?.title || 'Không chọn'}`,
+      false
+    );
+    showToast(`Đã cập nhật chủ điểm cho ${wk.name}.`);
+  };
+
+  const handleSaveTheme = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!thTitle.trim() || !thDesc.trim()) return;
+    const isNew = !editingThemeId;
+    const existing = editingThemeId ? weeklyThemes.find((t) => t.id === editingThemeId) : undefined;
+    const cleanTitle = thTitle.trim().slice(0, 160);
+    const cleanDesc = thDesc.trim().slice(0, 500);
     const theme: WeeklyTheme = {
-      id: makeSafeId(`theme_${Date.now()}`),
-      title: thTitle.trim(),
-      description: thDesc.trim(),
-      conditionSummary: thDesc.trim(),
+      id: editingThemeId || makeSafeId(`theme_${Date.now()}`),
+      title: cleanTitle,
+      description: cleanDesc,
+      conditionSummary: cleanDesc.slice(0, 300),
       bonusPoints: Number(thBonus) || 20,
       evaluationMode: thMode,
-      ruleCode: thMode === 'auto' ? thRuleCode : '',
+      ruleCode: thMode === 'auto' ? (thRuleCode || 'max_excused_3') : '',
+      ...(existing?.maxExcusedAbsences !== undefined ? { maxExcusedAbsences: existing.maxExcusedAbsences } : {}),
       deleted: false,
     };
-    await upsertDocument('weekly_themes', theme, `Thêm chủ điểm: ${theme.title}`, true);
-    showToast(`Đã thêm chủ điểm "${theme.title}".`);
+    await upsertDocument(
+      'weekly_themes',
+      theme,
+      `${isNew ? 'Thêm' : 'Cập nhật'} chủ điểm: ${theme.title}`,
+      isNew
+    );
+    showToast(isNew ? `Đã thêm chủ điểm "${theme.title}".` : `Đã cập nhật chủ điểm "${theme.title}".`);
+    setEditingThemeId(null);
     setThTitle('');
     setThDesc('');
+    setThBonus(20);
+    setThMode('manual');
+    setThRuleCode('');
+  };
+
+  const handleEditTheme = (t: WeeklyTheme) => {
+    setEditingThemeId(t.id);
+    setThTitle(t.title);
+    setThDesc(t.description);
+    setThBonus(t.bonusPoints);
+    setThMode(t.evaluationMode);
+    setThRuleCode(t.ruleCode || 'max_excused_3');
+  };
+
+  const handleDeleteTheme = async (t: WeeklyTheme) => {
+    await upsertDocument(
+      'weekly_themes',
+      { ...t, deleted: true },
+      `Xóa chủ điểm: ${t.title}`,
+      false
+    );
+    if (editingThemeId === t.id) {
+      setEditingThemeId(null);
+      setThTitle('');
+      setThDesc('');
+    }
+    showToast(`Đã xóa chủ điểm "${t.title}".`);
+  };
+
+  const handleSyncDefaultThemes = async () => {
+    setSyncingThemes(true);
+    try {
+      await syncDefaultWeeklyThemes(weeks);
+      showToast('Đã đồng bộ 4 chủ điểm tuần chuẩn theo quy định mới.');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Lỗi đồng bộ chủ điểm.', 'error');
+    } finally {
+      setSyncingThemes(false);
+    }
   };
 
   const handleCreateViolationType = async (e: React.FormEvent) => {
@@ -194,8 +374,8 @@ export function SettingsPage() {
     if (!vtCode.trim() || !vtName.trim()) return;
     const vt: ViolationType = {
       id: makeSafeId(`vt_${vtCode}_${Date.now()}`),
-      code: vtCode.trim().toUpperCase(),
-      name: vtName.trim(),
+      code: vtCode.trim().toUpperCase().slice(0, 40),
+      name: vtName.trim().slice(0, 140),
       defaultPoints: Number(vtPoints),
       active: true,
       order: violationTypes.length + 1,
@@ -206,6 +386,39 @@ export function SettingsPage() {
     setVtName('');
   };
 
+  const handleStartEditVt = (vt: ViolationType) => {
+    setEditingVtId(vt.id);
+    setEditVtCode(vt.code);
+    setEditVtName(vt.name);
+    setEditVtPoints(vt.defaultPoints);
+  };
+
+  const handleSaveEditVt = async (vt: ViolationType) => {
+    if (!editVtCode.trim() || !editVtName.trim()) {
+      showToast('Vui lòng nhập mã lỗi và tên nội dung vi phạm.', 'error');
+      return;
+    }
+    const updatedVt: ViolationType = {
+      ...vt,
+      code: editVtCode.trim().toUpperCase().slice(0, 40),
+      name: editVtName.trim().slice(0, 140),
+      defaultPoints: Number(editVtPoints),
+    };
+    await upsertDocument(
+      'violation_types',
+      updatedVt,
+      `Cập nhật danh mục vi phạm: ${updatedVt.code} — ${updatedVt.name}`,
+      false
+    );
+    setEditingVtId(null);
+    setVtDraftPoints((prev) => {
+      const next = { ...prev };
+      delete next[vt.id];
+      return next;
+    });
+    showToast(`Đã lưu thay đổi danh mục "${updatedVt.name}".`);
+  };
+
   const handleUpdateVTypePoints = async (vt: ViolationType, newPts: number) => {
     await upsertDocument(
       'violation_types',
@@ -213,7 +426,48 @@ export function SettingsPage() {
       `Cập nhật điểm ${vt.name} thành ${newPts}`,
       false
     );
-    showToast(`Đã cập nhật mức điểm "${vt.name}": ${newPts}đ.`);
+    setVtDraftPoints((prev) => {
+      const next = { ...prev };
+      delete next[vt.id];
+      return next;
+    });
+    showToast(`Đã lưu thay đổi mức điểm "${vt.name}": ${newPts}đ.`);
+  };
+
+  const allVtsSelected =
+    violationTypes.length > 0 && violationTypes.every((vt) => selectedVtIds.includes(vt.id));
+
+  const toggleSelectAllVts = () => {
+    if (allVtsSelected) {
+      setSelectedVtIds([]);
+    } else {
+      setSelectedVtIds(violationTypes.map((vt) => vt.id));
+    }
+  };
+
+  const toggleSelectVt = (id: string) => {
+    setSelectedVtIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  };
+
+  const handleConfirmDeleteVts = async () => {
+    if (!vtDeleteConfirm || vtDeleteConfirm.ids.length === 0) return;
+    setDeletingVts(true);
+    try {
+      await hardDeleteDocumentsBatch(
+        'violation_types',
+        vtDeleteConfirm.ids,
+        vtDeleteConfirm.label
+      );
+      setSelectedVtIds((prev) => prev.filter((id) => !vtDeleteConfirm.ids.includes(id)));
+      showToast(`Đã xóa ${vtDeleteConfirm.ids.length} danh mục vi phạm.`);
+      setVtDeleteConfirm(null);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Lỗi khi xóa danh mục vi phạm.', 'error');
+    } finally {
+      setDeletingVts(false);
+    }
   };
 
   const handleUploadLogo = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -252,61 +506,169 @@ export function SettingsPage() {
       'settings',
       {
         ...settings,
-        schoolName: schName.trim(),
-        managingUnit: schUnit.trim(),
-        currentSchoolYearLabel: schYearLabel.trim(),
+        schoolName: schName.trim().slice(0, 160),
+        managingUnit: schUnit.trim().slice(0, 160),
+        currentSchoolYearLabel: schYearLabel.trim().slice(0, 40),
       },
       'Cập nhật thông tin trường và năm học',
       false
     );
-    showToast('Đã lưu thông tin trường.');
+    showToast('Đã lưu thay đổi thông tin trường.');
   };
 
-  const handleAddAnnouncement = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!annTitle.trim() || !annContent.trim()) return;
-    const newAnn: PublicAnnouncement = {
-      id: makeSafeId(`ann_${Date.now()}`),
-      title: annTitle.trim(),
-      content: annContent.trim(),
-      date: getTodayISO_VN(),
-      pinned: true,
-    };
-    const nextList = [newAnn, ...(settings.announcements || [])].slice(0, 20);
+  const handleRemoveLogo = async () => {
     await upsertDocument(
       'settings',
-      { ...settings, announcements: nextList },
-      `Đăng thông báo công khai: ${newAnn.title}`,
+      { ...settings, logoDataUrl: '' },
+      'Xóa logo trường',
       false
     );
-    showToast('Đã đăng thông báo công khai.');
+    showToast('Đã xóa logo hiện tại.');
+  };
+
+  const handleSaveAnnouncement = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!annTitle.trim() || !annContent.trim()) return;
+    const currentList = settings.announcements || [];
+    if (editingAnnId) {
+      const nextList = currentList.map((a) =>
+        a.id === editingAnnId
+          ? {
+              ...a,
+              title: annTitle.trim().slice(0, 160),
+              content: annContent.trim().slice(0, 500),
+            }
+          : a
+      );
+      await upsertDocument(
+        'settings',
+        { ...settings, announcements: nextList },
+        `Cập nhật thông báo: ${annTitle.trim()}`,
+        false
+      );
+      showToast('Đã lưu thay đổi thông báo.');
+      setEditingAnnId(null);
+    } else {
+      const newAnn: PublicAnnouncement = {
+        id: makeSafeId(`ann_${Date.now()}`),
+        title: annTitle.trim().slice(0, 160),
+        content: annContent.trim().slice(0, 500),
+        date: getTodayISO_VN(),
+        pinned: true,
+      };
+      const nextList = [newAnn, ...currentList].slice(0, 20);
+      await upsertDocument(
+        'settings',
+        { ...settings, announcements: nextList },
+        `Đăng thông báo công khai: ${newAnn.title}`,
+        false
+      );
+      showToast('Đã đăng thông báo công khai.');
+    }
     setAnnTitle('');
     setAnnContent('');
+  };
+
+  const handleEditAnnouncement = (ann: PublicAnnouncement) => {
+    setEditingAnnId(ann.id);
+    setAnnTitle(ann.title);
+    setAnnContent(ann.content);
   };
 
   const handleSaveStaffInvite = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!invEmail.trim() || !invName.trim()) return;
-    const cleanEmail = invEmail.trim().toLowerCase();
-    const key = emailToKey(cleanEmail);
+    const cleanEmail = invEmail.trim().toLowerCase().slice(0, 160);
+    const key = editingInviteId || emailToKey(cleanEmail);
+    const existing = editingInviteId ? staffInvites.find((i) => i.id === editingInviteId) : undefined;
+    const isNew = !editingInviteId;
     const invite: StaffInvite = {
       id: key,
-      email: cleanEmail,
-      displayName: invName.trim(),
+      email: existing ? existing.email : cleanEmail,
+      displayName: invName.trim().slice(0, 120),
       role: invRole,
-      assignedClassIds: invRole === 'gvcn' ? invClassIds : [],
-      active: true,
+      assignedClassIds: invRole === 'gvcn' ? invClassIds.slice(0, 35) : [],
+      active: existing ? existing.active : true,
     };
     await upsertDocument(
       'staff_invites',
       invite,
-      `Cấp quyền ${invRole} cho email ${cleanEmail}`,
-      true
+      `${isNew ? 'Cấp quyền' : 'Cập nhật quyền'} ${invRole} cho email ${invite.email}`,
+      isNew
     );
-    showToast(`Đã cấp quyền ${invRole.toUpperCase()} cho ${cleanEmail}.`);
+    showToast(
+      isNew
+        ? `Đã cấp quyền ${invRole.toUpperCase()} cho ${invite.email}.`
+        : `Đã lưu thay đổi phân quyền cho ${invite.email}.`
+    );
+    setEditingInviteId(null);
     setInvEmail('');
     setInvName('');
+    setInvRole('gvcn');
     setInvClassIds([]);
+  };
+
+  const handleEditStaffInvite = (inv: StaffInvite) => {
+    setEditingInviteId(inv.id);
+    setInvEmail(inv.email);
+    setInvName(inv.displayName);
+    setInvRole(inv.role);
+    setInvClassIds(inv.assignedClassIds || []);
+  };
+
+  const handleConfirmDeleteItem = async () => {
+    if (!itemDeleteConfirm) return;
+    setDeletingItem(true);
+    try {
+      if (itemDeleteConfirm.type === 'week') {
+        await hardDeleteDocument('weeks', itemDeleteConfirm.id, itemDeleteConfirm.label);
+        if (settings.activeWeekId === itemDeleteConfirm.id) {
+          const fallback = weeks.find((w) => w.id !== itemDeleteConfirm.id);
+          await upsertDocument(
+            'settings',
+            { ...settings, activeWeekId: fallback?.id || '' },
+            'Cập nhật tuần hiện hành sau khi xóa tuần',
+            false
+          );
+        }
+        if (editingWeekId === itemDeleteConfirm.id) setEditingWeekId(null);
+        showToast(`Đã xóa ${itemDeleteConfirm.label}.`);
+      } else if (itemDeleteConfirm.type === 'theme') {
+        const target = weeklyThemes.find((t) => t.id === itemDeleteConfirm.id);
+        if (target) {
+          await handleDeleteTheme(target);
+        }
+      } else if (itemDeleteConfirm.type === 'announcement') {
+        const nextList = (settings.announcements || []).filter((a) => a.id !== itemDeleteConfirm.id);
+        await upsertDocument(
+          'settings',
+          { ...settings, announcements: nextList },
+          `Xóa thông báo: ${itemDeleteConfirm.label}`,
+          false
+        );
+        if (editingAnnId === itemDeleteConfirm.id) {
+          setEditingAnnId(null);
+          setAnnTitle('');
+          setAnnContent('');
+        }
+        showToast('Đã xóa thông báo.');
+      } else if (itemDeleteConfirm.type === 'invite') {
+        await hardDeleteDocument('staff_invites', itemDeleteConfirm.id, itemDeleteConfirm.label);
+        if (editingInviteId === itemDeleteConfirm.id) {
+          setEditingInviteId(null);
+          setInvEmail('');
+          setInvName('');
+          setInvRole('gvcn');
+          setInvClassIds([]);
+        }
+        showToast(`Đã xóa phân quyền ${itemDeleteConfirm.label}.`);
+      }
+      setItemDeleteConfirm(null);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Lỗi khi xóa mục đã chọn.', 'error');
+    } finally {
+      setDeletingItem(false);
+    }
   };
 
   const handleExportBackup = async () => {
@@ -346,6 +708,7 @@ export function SettingsPage() {
             { id: 'violations', label: 'Danh mục vi phạm', icon: Shield },
             { id: 'school', label: 'Trường, Logo & Thông báo', icon: ImagePlus },
             { id: 'accounts', label: 'Tài khoản & Phân quyền', icon: Users },
+            { id: 'import_excel', label: 'Nhập dữ liệu thi đua từ Excel', icon: FileSpreadsheet },
             { id: 'backup', label: 'Sao lưu, Khôi phục & Nhật ký', icon: Database },
           ] as const
         ).map((item) => {
@@ -451,73 +814,263 @@ export function SettingsPage() {
 
           <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
             <div className="divide-y divide-slate-100">
-              {weeks.map((wk) => (
-                <div key={wk.id} className="p-4 space-y-2">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <span className="font-bold text-slate-900">{wk.name}</span>{' '}
-                      <span className="text-xs text-slate-500">
-                        ({formatDateDDMMYYYY(wk.startDate)} – {formatDateDDMMYYYY(wk.endDate)}) · Khởi đầu: {wk.startScore}đ
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          upsertDocument('settings', { ...settings, activeWeekId: wk.id }, `Chọn ${wk.name} làm tuần hiện hành`, false)
-                        }
-                        className={`px-2.5 py-1 text-xs font-semibold rounded-md ${
-                          settings.activeWeekId === wk.id
-                            ? 'bg-emerald-600 text-white'
-                            : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                        }`}
-                      >
-                        {settings.activeWeekId === wk.id ? 'Đang chọn mặc định' : 'Đặt làm tuần hiện hành'}
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() =>
-                          upsertDocument(
-                            'weeks',
-                            { ...wk, status: wk.status === 'finalized' ? 'in_progress' : 'finalized' },
-                            `${wk.status === 'finalized' ? 'Mở khóa' : 'Khóa'} ${wk.name}`,
-                            false
-                          )
-                        }
-                        className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold rounded-md ${
-                          wk.status === 'finalized'
-                            ? 'bg-amber-100 text-amber-800'
-                            : 'bg-blue-50 text-blue-800'
-                        }`}
-                      >
-                        {wk.status === 'finalized' ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
-                        {wk.status === 'finalized' ? 'Mở khóa' : 'Khóa tuần'}
-                      </button>
-                    </div>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                    <span className="text-slate-500">Ngày tính thi đua (nhấn để bật/bỏ ngày nghỉ lễ):</span>
-                    {buildCompetitionWeekDays(wk.startDate, wk.endDate).activeDays.map((d) => {
-                      const active = wk.activeDays.includes(d);
-                      return (
+              {weeks.map((wk) => {
+                const isEditing = editingWeekId === wk.id;
+                return (
+                  <div key={wk.id} className="p-4 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <span className="font-bold text-slate-900">{wk.name}</span>{' '}
+                        <span className="text-xs text-slate-500">
+                          ({formatDateDDMMYYYY(wk.startDate)} – {formatDateDDMMYYYY(wk.endDate)}) · Khởi đầu: {wk.startScore}đ
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
                         <button
-                          key={d}
                           type="button"
-                          onClick={() => handleToggleWeekHoliday(wk, d)}
-                          className={`px-2 py-0.5 rounded font-mono ${
-                            active
-                              ? 'bg-blue-50 text-blue-800 border border-blue-200'
-                              : 'bg-slate-100 text-slate-400 line-through border border-slate-200'
+                          onClick={() =>
+                            upsertDocument('settings', { ...settings, activeWeekId: wk.id }, `Chọn ${wk.name} làm tuần hiện hành`, false)
+                          }
+                          className={`px-2.5 py-1 text-xs font-semibold rounded-md ${
+                            settings.activeWeekId === wk.id
+                              ? 'bg-emerald-600 text-white'
+                              : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                           }`}
                         >
-                          {formatDateDDMMYYYY(d)}
+                          {settings.activeWeekId === wk.id ? 'Đang chọn mặc định' : 'Đặt làm tuần hiện hành'}
                         </button>
-                      );
-                    })}
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            upsertDocument(
+                              'weeks',
+                              { ...wk, status: wk.status === 'finalized' ? 'in_progress' : 'finalized' },
+                              `${wk.status === 'finalized' ? 'Mở khóa' : 'Khóa'} ${wk.name}`,
+                              false
+                            )
+                          }
+                          className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold rounded-md ${
+                            wk.status === 'finalized'
+                              ? 'bg-amber-100 text-amber-800'
+                              : 'bg-blue-50 text-blue-800'
+                          }`}
+                        >
+                          {wk.status === 'finalized' ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
+                          {wk.status === 'finalized' ? 'Mở khóa' : 'Khóa tuần'}
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={wk.status === 'finalized'}
+                          onClick={() => (isEditing ? setEditingWeekId(null) : handleStartEditWeek(wk))}
+                          title={wk.status === 'finalized' ? 'Mở khóa tuần để chỉnh sửa' : 'Chỉnh sửa tuần'}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 disabled:opacity-40 rounded-md"
+                        >
+                          <Edit2 className="w-3.5 h-3.5" />
+                          {isEditing ? 'Đóng sửa' : 'Sửa'}
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={wk.status === 'finalized'}
+                          onClick={() =>
+                            setItemDeleteConfirm({
+                              type: 'week',
+                              id: wk.id,
+                              label: wk.name,
+                            })
+                          }
+                          title={wk.status === 'finalized' ? 'Mở khóa tuần để xóa' : 'Xóa tuần'}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-red-600 bg-red-50 hover:bg-red-100 disabled:opacity-40 rounded-md"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          Xóa
+                        </button>
+                      </div>
+                    </div>
+
+                    {isEditing ? (
+                      <div className="mt-2 p-4 bg-slate-50 border border-slate-200 rounded-lg space-y-3">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                          <div>
+                            <label className="block font-medium text-slate-700 mb-1">Số tuần</label>
+                            <input
+                              type="number"
+                              min={1}
+                              max={60}
+                              value={editWkNumber}
+                              onChange={(e) => setEditWkNumber(Number(e.target.value))}
+                              className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded-md bg-white font-mono"
+                            />
+                          </div>
+                          <div>
+                            <label className="block font-medium text-slate-700 mb-1">Tên tuần</label>
+                            <input
+                              type="text"
+                              maxLength={100}
+                              value={editWkName}
+                              onChange={(e) => setEditWkName(e.target.value)}
+                              className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded-md bg-white"
+                            />
+                          </div>
+                          <div>
+                            <label className="block font-medium text-slate-700 mb-1">Từ ngày</label>
+                            <input
+                              type="date"
+                              value={editWkStartDate}
+                              onChange={(e) => setEditWkStartDate(e.target.value)}
+                              className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded-md bg-white"
+                            />
+                          </div>
+                          <div>
+                            <label className="block font-medium text-slate-700 mb-1">Đến ngày</label>
+                            <input
+                              type="date"
+                              value={editWkEndDate}
+                              onChange={(e) => setEditWkEndDate(e.target.value)}
+                              className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded-md bg-white"
+                            />
+                          </div>
+                          <div>
+                            <label className="block font-medium text-slate-700 mb-1">Điểm khởi đầu</label>
+                            <input
+                              type="number"
+                              value={editWkStartScore}
+                              onChange={(e) => setEditWkStartScore(Number(e.target.value))}
+                              className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded-md bg-white font-mono"
+                            />
+                          </div>
+                          <div>
+                            <label className="block font-medium text-slate-700 mb-1">Mốc cảnh báo LĐ phạt</label>
+                            <input
+                              type="number"
+                              value={editWkThreshold}
+                              onChange={(e) => setEditWkThreshold(Number(e.target.value))}
+                              className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded-md bg-white font-mono"
+                            />
+                          </div>
+                          <div className="sm:col-span-2">
+                            <label className="block font-medium text-slate-700 mb-1">Chủ điểm tuần</label>
+                            <select
+                              value={editWkThemeId}
+                              onChange={(e) => setEditWkThemeId(e.target.value)}
+                              className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded-md bg-white"
+                            >
+                              <option value="">Không chọn</option>
+                              {weeklyThemes.map((t) => (
+                                <option key={t.id} value={t.id}>
+                                  {t.title}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <div>
+                            <label className="block font-medium text-slate-700 mb-1">VS cuối tuần (Đạt)</label>
+                            <input
+                              type="number"
+                              value={editWkCleaningEnsured}
+                              onChange={(e) => setEditWkCleaningEnsured(Number(e.target.value))}
+                              className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded-md bg-white font-mono"
+                            />
+                          </div>
+                          <div>
+                            <label className="block font-medium text-slate-700 mb-1">VS cuối tuần (Chưa đạt)</label>
+                            <input
+                              type="number"
+                              value={editWkCleaningNotEnsured}
+                              onChange={(e) => setEditWkCleaningNotEnsured(Number(e.target.value))}
+                              className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded-md bg-white font-mono"
+                            />
+                          </div>
+                          <div>
+                            <label className="block font-medium text-slate-700 mb-1">Bồn hoa (Đạt)</label>
+                            <input
+                              type="number"
+                              value={editWkFlowerEnsured}
+                              onChange={(e) => setEditWkFlowerEnsured(Number(e.target.value))}
+                              className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded-md bg-white font-mono"
+                            />
+                          </div>
+                          <div>
+                            <label className="block font-medium text-slate-700 mb-1">Bồn hoa (Chưa đạt)</label>
+                            <input
+                              type="number"
+                              value={editWkFlowerNotEnsured}
+                              onChange={(e) => setEditWkFlowerNotEnsured(Number(e.target.value))}
+                              className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded-md bg-white font-mono"
+                            />
+                          </div>
+                        </div>
+                        <label className="flex items-center gap-2 text-xs text-slate-700">
+                          <input
+                            type="checkbox"
+                            checked={editWkRequireLastIfNone}
+                            onChange={(e) => setEditWkRequireLastIfNone(e.target.checked)}
+                          />
+                          Bắt buộc lớp đứng cuối khối lao động nếu không có lớp nào dưới {editWkThreshold} điểm
+                        </label>
+                        <div className="flex items-center gap-2 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => handleSaveEditWeek(wk)}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold rounded-lg"
+                          >
+                            <Save className="w-3.5 h-3.5" />
+                            Lưu thay đổi
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingWeekId(null)}
+                            className="px-3.5 py-1.5 bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 text-xs font-semibold rounded-lg"
+                          >
+                            Hủy
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <>
+                        <div className="flex flex-wrap items-center gap-2 text-xs">
+                          <span className="text-slate-500 font-medium">Chủ điểm tuần:</span>
+                          <select
+                            disabled={wk.status === 'finalized'}
+                            value={wk.themeId || ''}
+                            onChange={(e) => handleUpdateWeekTheme(wk, e.target.value)}
+                            className="px-2.5 py-1 text-xs border border-slate-300 rounded-md bg-white disabled:bg-slate-100 max-w-full"
+                          >
+                            <option value="">Không chọn</option>
+                            {weeklyThemes.map((t) => (
+                              <option key={t.id} value={t.id}>
+                                {t.title}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                          <span className="text-slate-500">Ngày tính thi đua (nhấn để bật/bỏ ngày nghỉ lễ):</span>
+                          {buildCompetitionWeekDays(wk.startDate, wk.endDate).activeDays.map((d) => {
+                            const active = wk.activeDays.includes(d);
+                            return (
+                              <button
+                                key={d}
+                                type="button"
+                                onClick={() => handleToggleWeekHoliday(wk, d)}
+                                className={`px-2 py-0.5 rounded font-mono ${
+                                  active
+                                    ? 'bg-blue-50 text-blue-800 border border-blue-200'
+                                    : 'bg-slate-100 text-slate-400 line-through border border-slate-200'
+                                }`}
+                              >
+                                {formatDateDDMMYYYY(d)}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </>
+                    )}
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         </div>
@@ -526,12 +1079,26 @@ export function SettingsPage() {
       {/* 2. Weekly Themes */}
       {tab === 'themes' && (
         <div className="space-y-5">
-          <form onSubmit={handleCreateTheme} className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
-            <h3 className="text-sm font-bold text-slate-900">Thêm chủ điểm thi đua mới</h3>
+          <form onSubmit={handleSaveTheme} className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-bold text-slate-900">
+                {editingThemeId ? 'Chỉnh sửa chủ điểm thi đua' : 'Thêm chủ điểm thi đua mới'}
+              </h3>
+              <button
+                type="button"
+                disabled={syncingThemes}
+                onClick={handleSyncDefaultThemes}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 hover:bg-slate-200 disabled:opacity-50 text-slate-700 text-xs font-semibold rounded-lg"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${syncingThemes ? 'animate-spin' : ''}`} />
+                Cập nhật 4 chủ điểm chuẩn
+              </button>
+            </div>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <input
                 type="text"
                 required
+                maxLength={160}
                 value={thTitle}
                 onChange={(e) => setThTitle(e.target.value)}
                 placeholder="Tên chủ điểm..."
@@ -559,40 +1126,91 @@ export function SettingsPage() {
                 onChange={(e) => setThRuleCode(e.target.value)}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
               >
-                <option value="max_excused_3">Vắng có phép ≤ 3 lượt/tuần (+20đ)</option>
-                <option value="good_cleaning">Thực hiện tốt vệ sinh & bồn hoa (+20đ)</option>
-                <option value="uniform_and_punctuality">Thực hiện tốt đồng phục & giờ giấc (+20đ)</option>
-                <option value="lesson_book_tiered">Sổ đầu bài (100% A +20đ, 1 B +15đ, 2 B +10đ)</option>
+                <option value="max_excused_3">1. Vắng không quá 3p (+20 điểm/tuần)</option>
+                <option value="good_cleaning">2. Thực hiện tốt vệ sinh (+20 điểm/tuần)</option>
+                <option value="uniform_and_punctuality">3. Thực hiện tốt đồng phục, giờ giấc (+20 điểm/tuần)</option>
+                <option value="lesson_book_tiered">4. 100% tiết A +20 điểm/tuần; 1 tiết B +15 điểm/tuần; 2 tiết B +10 điểm/tuần</option>
               </select>
             )}
             <textarea
               rows={2}
               required
+              maxLength={500}
               value={thDesc}
               onChange={(e) => setThDesc(e.target.value)}
               placeholder="Mô tả điều kiện đạt chủ điểm..."
               className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
             />
-            <button
-              type="submit"
-              className="px-4 py-2 bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold rounded-lg"
-            >
-              Lưu chủ điểm
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="submit"
+                className="inline-flex items-center gap-1.5 px-4 py-2 bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold rounded-lg"
+              >
+                <Save className="w-3.5 h-3.5" />
+                {editingThemeId ? 'Lưu thay đổi' : 'Lưu chủ điểm'}
+              </button>
+              {editingThemeId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingThemeId(null);
+                    setThTitle('');
+                    setThDesc('');
+                    setThBonus(20);
+                    setThMode('manual');
+                    setThRuleCode('');
+                  }}
+                  className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold rounded-lg"
+                >
+                  Hủy sửa
+                </button>
+              )}
+            </div>
           </form>
 
           <div className="bg-white border border-slate-200 rounded-xl divide-y divide-slate-100">
             {weeklyThemes.map((t) => (
-              <div key={t.id} className="p-4 flex items-center justify-between gap-4">
+              <div
+                key={t.id}
+                className={`p-4 flex items-center justify-between gap-4 ${
+                  editingThemeId === t.id ? 'bg-blue-50/60' : ''
+                }`}
+              >
                 <div>
                   <div className="font-bold text-sm text-slate-900">{t.title}</div>
                   <div className="text-xs text-slate-600 mt-0.5">{t.description}</div>
                 </div>
-                <div className="text-right shrink-0">
-                  <div className="font-mono font-bold text-emerald-700 text-sm">+{t.bonusPoints}đ</div>
-                  <div className="text-[11px] text-slate-500">
-                    {t.evaluationMode === 'auto' ? 'Tự động' : 'Thủ công'}
+                <div className="flex items-center gap-2 shrink-0">
+                  <div className="text-right mr-1">
+                    <div className="font-mono font-bold text-emerald-700 text-sm">+{t.bonusPoints}đ</div>
+                    <div className="text-[11px] text-slate-500">
+                      {t.evaluationMode === 'auto' ? 'Tự động' : 'Thủ công'}
+                    </div>
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => handleEditTheme(t)}
+                    title="Sửa chủ điểm"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-md"
+                  >
+                    <Edit2 className="w-3.5 h-3.5" />
+                    Sửa
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setItemDeleteConfirm({
+                        type: 'theme',
+                        id: t.id,
+                        label: t.title,
+                      })
+                    }
+                    title="Xóa chủ điểm"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-red-600 bg-red-50 hover:bg-red-100 rounded-md"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Xóa
+                  </button>
                 </div>
               </div>
             ))}
@@ -609,6 +1227,7 @@ export function SettingsPage() {
               <input
                 type="text"
                 required
+                maxLength={40}
                 value={vtCode}
                 onChange={(e) => setVtCode(e.target.value)}
                 placeholder="VD: TOC"
@@ -620,6 +1239,7 @@ export function SettingsPage() {
               <input
                 type="text"
                 required
+                maxLength={140}
                 value={vtName}
                 onChange={(e) => setVtName(e.target.value)}
                 placeholder="Ví dụ: Vi phạm đầu tóc / nhuộm tóc"
@@ -642,110 +1262,399 @@ export function SettingsPage() {
             </div>
           </form>
 
-          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-            <table className="w-full text-sm text-left">
-              <thead className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600">
-                <tr>
-                  <th className="px-4 py-3">Mã</th>
-                  <th className="px-4 py-3">Nội dung vi phạm</th>
-                  <th className="px-4 py-3 text-right">Mức điểm trừ mặc định</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {violationTypes.map((vt) => (
-                  <tr key={vt.id}>
-                    <td className="px-4 py-2.5 font-mono text-xs">{vt.code}</td>
-                    <td className="px-4 py-2.5 font-medium">{vt.name}</td>
-                    <td className="px-4 py-2.5 text-right">
-                      <input
-                        type="number"
-                        defaultValue={vt.defaultPoints}
-                        onBlur={(e) => {
-                          const val = Number(e.target.value);
-                          if (val !== vt.defaultPoints) handleUpdateVTypePoints(vt, val);
-                        }}
-                        className="w-24 px-2 py-1 text-right font-mono font-bold text-red-600 border border-slate-300 rounded"
-                      />
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+          {/* Selection action bar */}
+          <div className="bg-white border border-slate-200 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="text-xs text-slate-600">
+              Tổng cộng: <span className="font-bold text-slate-900">{violationTypes.length}</span> danh mục vi phạm
+              {selectedVtIds.length > 0 && (
+                <span className="ml-2 text-blue-700 font-semibold">
+                  (Đã chọn {selectedVtIds.length})
+                </span>
+              )}
+            </div>
+            {selectedVtIds.length > 0 && (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSelectedVtIds([])}
+                  className="px-3 py-1.5 text-xs font-semibold text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-lg"
+                >
+                  Bỏ chọn
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setVtDeleteConfirm({
+                      ids: selectedVtIds,
+                      label: `${selectedVtIds.length} danh mục vi phạm đã chọn`,
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-red-600 hover:bg-red-700 rounded-lg"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Xóa đã chọn ({selectedVtIds.length})
+                </button>
+              </div>
+            )}
           </div>
+
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm text-left">
+                <thead className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600">
+                  <tr>
+                    <th className="px-4 py-3 w-10 text-center">
+                      <input
+                        type="checkbox"
+                        checked={allVtsSelected}
+                        onChange={toggleSelectAllVts}
+                        aria-label="Chọn tất cả danh mục vi phạm"
+                        className="w-4 h-4 rounded border-slate-300 text-blue-700 focus:ring-blue-600 cursor-pointer"
+                      />
+                    </th>
+                    <th className="px-4 py-3">Mã</th>
+                    <th className="px-4 py-3">Nội dung vi phạm</th>
+                    <th className="px-4 py-3 text-right">Mức điểm trừ mặc định</th>
+                    <th className="px-4 py-3 text-right w-48">Thao tác</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {violationTypes.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="px-4 py-8 text-center text-xs text-slate-500">
+                        Chưa có danh mục vi phạm nào. Hãy thêm danh mục mới ở biểu mẫu phía trên.
+                      </td>
+                    </tr>
+                  ) : (
+                    violationTypes.map((vt) => {
+                      const checked = selectedVtIds.includes(vt.id);
+                      const isEditing = editingVtId === vt.id;
+                      const draftPt = vtDraftPoints[vt.id];
+                      const hasPendingPointChange =
+                        !isEditing && draftPt !== undefined && draftPt !== vt.defaultPoints;
+                      return (
+                        <tr key={vt.id} className={checked || isEditing ? 'bg-blue-50/50' : 'hover:bg-slate-50'}>
+                          <td className="px-4 py-2.5 text-center">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => toggleSelectVt(vt.id)}
+                              aria-label={`Chọn ${vt.name}`}
+                              className="w-4 h-4 rounded border-slate-300 text-blue-700 focus:ring-blue-600 cursor-pointer"
+                            />
+                          </td>
+                          <td className="px-4 py-2.5 font-mono text-xs">
+                            {isEditing ? (
+                              <input
+                                type="text"
+                                maxLength={40}
+                                value={editVtCode}
+                                onChange={(e) => setEditVtCode(e.target.value)}
+                                className="w-24 px-2 py-1 text-xs border border-slate-300 rounded font-mono bg-white"
+                              />
+                            ) : (
+                              vt.code
+                            )}
+                          </td>
+                          <td className="px-4 py-2.5 font-medium">
+                            {isEditing ? (
+                              <input
+                                type="text"
+                                maxLength={140}
+                                value={editVtName}
+                                onChange={(e) => setEditVtName(e.target.value)}
+                                className="w-full min-w-[200px] px-2.5 py-1 text-sm border border-slate-300 rounded bg-white"
+                              />
+                            ) : (
+                              vt.name
+                            )}
+                          </td>
+                          <td className="px-4 py-2.5 text-right">
+                            {isEditing ? (
+                              <input
+                                type="number"
+                                value={editVtPoints}
+                                onChange={(e) => setEditVtPoints(Number(e.target.value))}
+                                className="w-24 px-2 py-1 text-right font-mono font-bold text-red-600 border border-slate-300 rounded bg-white"
+                              />
+                            ) : (
+                              <div className="inline-flex items-center justify-end gap-1.5">
+                                <input
+                                  type="number"
+                                  value={draftPt ?? vt.defaultPoints}
+                                  onChange={(e) =>
+                                    setVtDraftPoints((prev) => ({
+                                      ...prev,
+                                      [vt.id]: Number(e.target.value),
+                                    }))
+                                  }
+                                  className="w-24 px-2 py-1 text-right font-mono font-bold text-red-600 border border-slate-300 rounded bg-white"
+                                />
+                                {hasPendingPointChange && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleUpdateVTypePoints(vt, draftPt)}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold text-white bg-blue-700 hover:bg-blue-800 rounded"
+                                  >
+                                    <Save className="w-3 h-3" />
+                                    Lưu thay đổi
+                                  </button>
+                                )}
+                              </div>
+                            )}
+                          </td>
+                          <td className="px-4 py-2.5 text-right">
+                            {isEditing ? (
+                              <div className="inline-flex items-center justify-end gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => handleSaveEditVt(vt)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold text-white bg-blue-700 hover:bg-blue-800 rounded-md"
+                                >
+                                  <Save className="w-3.5 h-3.5" />
+                                  Lưu thay đổi
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingVtId(null)}
+                                  className="inline-flex items-center gap-1 px-2 py-1 text-xs font-semibold text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-md"
+                                >
+                                  <X className="w-3.5 h-3.5" />
+                                  Hủy
+                                </button>
+                              </div>
+                            ) : (
+                              <div className="inline-flex items-center justify-end gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => handleStartEditVt(vt)}
+                                  title="Sửa danh mục"
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-md"
+                                >
+                                  <Edit2 className="w-3.5 h-3.5" />
+                                  Sửa
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setVtDeleteConfirm({
+                                      ids: [vt.id],
+                                      label: `${vt.code} — ${vt.name}`,
+                                    })
+                                  }
+                                  title="Xóa danh mục"
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-red-600 bg-red-50 hover:bg-red-100 rounded-md"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                  Xóa
+                                </button>
+                              </div>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {vtDeleteConfirm && (
+            <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+              <div className="bg-white border border-slate-200 rounded-xl w-full max-w-md p-5 space-y-4 shadow-xl">
+                <h3 className="text-base font-bold text-slate-900">Xác nhận xóa danh mục vi phạm</h3>
+                <p className="text-sm text-slate-600">
+                  Bạn có chắc muốn xóa <span className="font-semibold text-slate-900">{vtDeleteConfirm.label}</span>?
+                  Các lượt vi phạm của học sinh đã ghi nhận trước đây vẫn được giữ nguyên.
+                </p>
+                <div className="flex justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    disabled={deletingVts}
+                    onClick={() => setVtDeleteConfirm(null)}
+                    className="px-4 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg"
+                  >
+                    Hủy
+                  </button>
+                  <button
+                    type="button"
+                    disabled={deletingVts}
+                    onClick={handleConfirmDeleteVts}
+                    className="px-4 py-2 text-xs font-bold text-white bg-red-600 hover:bg-red-700 disabled:opacity-50 rounded-lg"
+                  >
+                    {deletingVts ? 'Đang xóa...' : 'Xác nhận xóa'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
       {/* 4. School Info, Logo & Public Announcements */}
       {tab === 'school' && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-          <form onSubmit={handleSaveSchoolInfo} className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-            <h3 className="text-sm font-bold text-slate-900">Thông tin Trường & Logo chính thức</h3>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Tên đơn vị</label>
-              <input
-                type="text"
-                value={schName}
-                onChange={(e) => setSchName(e.target.value)}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Đơn vị quản lý</label>
-              <input
-                type="text"
-                value={schUnit}
-                onChange={(e) => setSchUnit(e.target.value)}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Năm học</label>
-              <input
-                type="text"
-                value={schYearLabel}
-                onChange={(e) => setSchYearLabel(e.target.value)}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Tải lên Logo chính thức của trường</label>
-              <label className="inline-flex items-center gap-2 px-4 py-2 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-lg text-xs font-semibold cursor-pointer">
-                <Upload className="w-4 h-4" />
-                Chọn ảnh logo (PNG/JPG)
-                <input type="file" accept="image/*" onChange={handleUploadLogo} className="hidden" />
-              </label>
-            </div>
-            <button
-              type="submit"
-              className="px-4 py-2 bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold rounded-lg"
-            >
-              Lưu cấu hình trường
-            </button>
-          </form>
+        <div className="space-y-5">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            <form onSubmit={handleSaveSchoolInfo} className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+              <h3 className="text-sm font-bold text-slate-900">Thông tin Trường & Logo chính thức</h3>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Tên đơn vị</label>
+                <input
+                  type="text"
+                  maxLength={160}
+                  value={schName}
+                  onChange={(e) => setSchName(e.target.value)}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Đơn vị quản lý</label>
+                <input
+                  type="text"
+                  maxLength={160}
+                  value={schUnit}
+                  onChange={(e) => setSchUnit(e.target.value)}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Năm học</label>
+                <input
+                  type="text"
+                  maxLength={40}
+                  value={schYearLabel}
+                  onChange={(e) => setSchYearLabel(e.target.value)}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Tải lên Logo chính thức của trường</label>
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="inline-flex items-center gap-2 px-4 py-2 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-lg text-xs font-semibold cursor-pointer">
+                    <Upload className="w-4 h-4" />
+                    Chọn ảnh logo (PNG/JPG)
+                    <input type="file" accept="image/*" onChange={handleUploadLogo} className="hidden" />
+                  </label>
+                  {settings.logoDataUrl && (
+                    <button
+                      type="button"
+                      onClick={handleRemoveLogo}
+                      className="inline-flex items-center gap-1 px-3 py-2 bg-red-50 hover:bg-red-100 text-red-600 rounded-lg text-xs font-semibold"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      Xóa logo
+                    </button>
+                  )}
+                </div>
+              </div>
+              <button
+                type="submit"
+                className="inline-flex items-center gap-1.5 px-4 py-2 bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold rounded-lg"
+              >
+                <Save className="w-3.5 h-3.5" />
+                Lưu thay đổi
+              </button>
+            </form>
 
-          <form onSubmit={handleAddAnnouncement} className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-            <h3 className="text-sm font-bold text-slate-900">Đăng thông báo công khai (Trang chủ)</h3>
-            <input
-              type="text"
-              value={annTitle}
-              onChange={(e) => setAnnTitle(e.target.value)}
-              placeholder="Tiêu đề thông báo..."
-              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
-            />
-            <textarea
-              rows={3}
-              value={annContent}
-              onChange={(e) => setAnnContent(e.target.value)}
-              placeholder="Nội dung thông báo gửi học sinh và giáo viên..."
-              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
-            />
-            <button
-              type="submit"
-              className="px-4 py-2 bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold rounded-lg"
-            >
-              Đăng thông báo
-            </button>
-          </form>
+            <form onSubmit={handleSaveAnnouncement} className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+              <h3 className="text-sm font-bold text-slate-900">
+                {editingAnnId ? 'Chỉnh sửa thông báo công khai' : 'Đăng thông báo công khai (Trang chủ)'}
+              </h3>
+              <input
+                type="text"
+                required
+                maxLength={160}
+                value={annTitle}
+                onChange={(e) => setAnnTitle(e.target.value)}
+                placeholder="Tiêu đề thông báo..."
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+              />
+              <textarea
+                rows={4}
+                required
+                maxLength={500}
+                value={annContent}
+                onChange={(e) => setAnnContent(e.target.value)}
+                placeholder="Nội dung thông báo gửi học sinh và giáo viên..."
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+              />
+              <div className="flex items-center gap-2">
+                <button
+                  type="submit"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold rounded-lg"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  {editingAnnId ? 'Lưu thay đổi' : 'Đăng thông báo'}
+                </button>
+                {editingAnnId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingAnnId(null);
+                      setAnnTitle('');
+                      setAnnContent('');
+                    }}
+                    className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold rounded-lg"
+                  >
+                    Hủy sửa
+                  </button>
+                )}
+              </div>
+            </form>
+          </div>
+
+          <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+            <h3 className="text-sm font-bold text-slate-900">
+              Danh sách thông báo đã đăng ({(settings.announcements || []).length})
+            </h3>
+            {(settings.announcements || []).length === 0 ? (
+              <p className="text-xs text-slate-500">Chưa có thông báo nào.</p>
+            ) : (
+              <div className="divide-y divide-slate-100">
+                {(settings.announcements || []).map((ann) => (
+                  <div
+                    key={ann.id}
+                    className={`py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                      editingAnnId === ann.id ? 'bg-blue-50/50 px-2 rounded-lg' : ''
+                    }`}
+                  >
+                    <div>
+                      <div className="text-sm font-bold text-slate-900">
+                        {ann.title}{' '}
+                        <span className="text-xs font-normal text-slate-500">({formatDateDDMMYYYY(ann.date)})</span>
+                      </div>
+                      <p className="text-xs text-slate-600 mt-0.5">{ann.content}</p>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleEditAnnouncement(ann)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-md"
+                      >
+                        <Edit2 className="w-3.5 h-3.5" />
+                        Sửa
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setItemDeleteConfirm({
+                            type: 'announcement',
+                            id: ann.id,
+                            label: ann.title,
+                          })
+                        }
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-red-600 bg-red-50 hover:bg-red-100 rounded-md"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        Xóa
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       )}
 
@@ -754,20 +1663,25 @@ export function SettingsPage() {
         <div className="space-y-5">
           <form onSubmit={handleSaveStaffInvite} className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
             <h3 className="text-sm font-bold text-slate-900">
-              Cấp quyền tài khoản Giáo viên chủ nhiệm / Quản trị viên
+              {editingInviteId
+                ? 'Chỉnh sửa phân quyền tài khoản'
+                : 'Cấp quyền tài khoản Giáo viên chủ nhiệm / Quản trị viên'}
             </h3>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <input
                 type="email"
                 required
+                disabled={Boolean(editingInviteId)}
+                maxLength={160}
                 value={invEmail}
                 onChange={(e) => setInvEmail(e.target.value)}
                 placeholder="Email Google (@cantho.edu.vn / @gmail.com)"
-                className="px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                className="px-3 py-2 text-sm border border-slate-300 rounded-lg disabled:bg-slate-100"
               />
               <input
                 type="text"
                 required
+                maxLength={120}
                 value={invName}
                 onChange={(e) => setInvName(e.target.value)}
                 placeholder="Họ và tên giáo viên"
@@ -810,12 +1724,30 @@ export function SettingsPage() {
               </div>
             )}
 
-            <button
-              type="submit"
-              className="px-4 py-2 bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold rounded-lg"
-            >
-              Cấp quyền truy cập
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="submit"
+                className="inline-flex items-center gap-1.5 px-4 py-2 bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold rounded-lg"
+              >
+                <Save className="w-3.5 h-3.5" />
+                {editingInviteId ? 'Lưu thay đổi' : 'Cấp quyền truy cập'}
+              </button>
+              {editingInviteId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingInviteId(null);
+                    setInvEmail('');
+                    setInvName('');
+                    setInvRole('gvcn');
+                    setInvClassIds([]);
+                  }}
+                  className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold rounded-lg"
+                >
+                  Hủy sửa
+                </button>
+              )}
+            </div>
           </form>
 
           <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
@@ -824,7 +1756,12 @@ export function SettingsPage() {
             </h3>
             <div className="divide-y divide-slate-100 text-xs">
               {staffInvites.map((inv) => (
-                <div key={inv.id} className="py-2.5 flex items-center justify-between gap-2">
+                <div
+                  key={inv.id}
+                  className={`py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${
+                    editingInviteId === inv.id ? 'bg-blue-50/50 px-2 rounded-lg' : ''
+                  }`}
+                >
                   <div>
                     <span className="font-bold text-slate-900">{inv.displayName}</span> ·{' '}
                     <span className="font-mono text-slate-600">{inv.email}</span>
@@ -834,23 +1771,50 @@ export function SettingsPage() {
                         ` · Lớp: ${inv.assignedClassIds.map((id) => id.replace('class_', '')).join(', ')}`}
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      upsertDocument('staff_invites', { ...inv, active: !inv.active }, `Đổi trạng thái quyền ${inv.email}`, false)
-                    }
-                    className={`px-2.5 py-1 rounded font-semibold ${
-                      inv.active ? 'bg-emerald-50 text-emerald-700' : 'bg-red-50 text-red-700'
-                    }`}
-                  >
-                    {inv.active ? 'Đang kích hoạt' : 'Đã tạm khóa'}
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        upsertDocument('staff_invites', { ...inv, active: !inv.active }, `Đổi trạng thái quyền ${inv.email}`, false)
+                      }
+                      className={`px-2.5 py-1 rounded font-semibold ${
+                        inv.active ? 'bg-emerald-50 text-emerald-700' : 'bg-red-50 text-red-700'
+                      }`}
+                    >
+                      {inv.active ? 'Đang kích hoạt' : 'Đã tạm khóa'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleEditStaffInvite(inv)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-md"
+                    >
+                      <Edit2 className="w-3.5 h-3.5" />
+                      Sửa
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setItemDeleteConfirm({
+                          type: 'invite',
+                          id: inv.id,
+                          label: `${inv.displayName} (${inv.email})`,
+                        })
+                      }
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-red-600 bg-red-50 hover:bg-red-100 rounded-md"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      Xóa
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>
           </div>
         </div>
       )}
+
+      {/* 5b. Historical Excel Import (Admin only) */}
+      {tab === 'import_excel' && <HistoricalImportPanel />}
 
       {/* 6. Backup, Restore Deleted & Audit Logs */}
       {tab === 'backup' && (
@@ -950,6 +1914,35 @@ export function SettingsPage() {
                   </div>
                 </div>
               ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {itemDeleteConfirm && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-md p-5 space-y-4 shadow-xl">
+            <h3 className="text-base font-bold text-slate-900">Xác nhận xóa</h3>
+            <p className="text-sm text-slate-600">
+              Bạn có chắc chắn muốn xóa <span className="font-semibold text-slate-900">{itemDeleteConfirm.label}</span>?
+            </p>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={deletingItem}
+                onClick={() => setItemDeleteConfirm(null)}
+                className="px-4 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg"
+              >
+                Hủy
+              </button>
+              <button
+                type="button"
+                disabled={deletingItem}
+                onClick={handleConfirmDeleteItem}
+                className="px-4 py-2 text-xs font-bold text-white bg-red-600 hover:bg-red-700 disabled:opacity-50 rounded-lg"
+              >
+                {deletingItem ? 'Đang xóa...' : 'Xác nhận xóa'}
+              </button>
             </div>
           </div>
         </div>

@@ -207,7 +207,7 @@ service cloud.firestore {
 
     function isValidViolationType(data) {
       return data.keys().hasAll(['code', 'name', 'defaultPoints', 'active']) &&
-        data.keys().hasOnly(['code', 'name', 'defaultPoints', 'pointsOptions', 'isAbsenceExcused', 'isAbsenceUnexcused', 'isLate', 'active', 'order']) &&
+        data.keys().hasOnly(['code', 'name', 'defaultPoints', 'pointsOptions', 'isAbsenceExcused', 'isAbsenceUnexcused', 'isLate', 'active', 'order', 'updatedAt']) &&
         isBoundedString(data.code, 1, 40) &&
         isBoundedString(data.name, 1, 140) &&
         data.defaultPoints is number &&
@@ -216,7 +216,8 @@ service cloud.firestore {
         (!('isAbsenceExcused' in data) || data.isAbsenceExcused is bool) &&
         (!('isAbsenceUnexcused' in data) || data.isAbsenceUnexcused is bool) &&
         (!('isLate' in data) || data.isLate is bool) &&
-        (!('order' in data) || data.order is number);
+        (!('order' in data) || data.order is number) &&
+        (!('updatedAt' in data) || isBoundedString(data.updatedAt, 0, 50));
     }
 
     function isValidViolation(data) {
@@ -275,7 +276,7 @@ service cloud.firestore {
         isValidId(data.classId) &&
         isBoundedString(data.className, 1, 20) &&
         isValidGrade(data.grade) &&
-        data.category in ['classroom', 'hallway', 'weekend_cleaning', 'flowerbed', 'assigned_area', 'campus_landscape'] &&
+        data.category in ['classroom', 'weekend_cleaning', 'flowerbed', 'volunteer_labor', 'hallway', 'assigned_area', 'campus_landscape'] &&
         data.status in ['ensured', 'not_ensured', 'not_checked'] &&
         data.points is number &&
         isBoundedString(data.recordedByUid, 1, 128) &&
@@ -383,14 +384,22 @@ service cloud.firestore {
 
     function isValidImportLog(data) {
       return data.keys().hasAll(['fileName', 'importType', 'importedCount', 'importedByUid']) &&
-        data.keys().hasOnly(['fileName', 'importType', 'sheetNames', 'importedCount', 'skippedDuplicates', 'pendingConfirmationCount', 'importedByUid', 'importedByName', 'createdAt']) &&
+        data.keys().hasOnly(['fileName', 'importType', 'sheetNames', 'schoolYearId', 'weekNumbers', 'importedCount', 'skippedDuplicates', 'pendingConfirmationCount', 'errorCount', 'batchId', 'manifestJson', 'notes', 'rolledBack', 'rolledBackAt', 'importedByUid', 'importedByName', 'createdAt']) &&
         isBoundedString(data.fileName, 1, 200) &&
         data.importType in ['students', 'historical_scores'] &&
         data.importedCount is number &&
         isBoundedString(data.importedByUid, 1, 128) &&
         (!('sheetNames' in data) || isBoundedStringList(data.sheetNames, 40)) &&
+        (!('schoolYearId' in data) || isBoundedString(data.schoolYearId, 0, 128)) &&
+        (!('weekNumbers' in data) || (data.weekNumbers is list && data.weekNumbers.size() <= 40)) &&
         (!('skippedDuplicates' in data) || data.skippedDuplicates is number) &&
         (!('pendingConfirmationCount' in data) || data.pendingConfirmationCount is number) &&
+        (!('errorCount' in data) || data.errorCount is number) &&
+        (!('batchId' in data) || isBoundedString(data.batchId, 0, 128)) &&
+        (!('manifestJson' in data) || isBoundedString(data.manifestJson, 0, 800000)) &&
+        (!('notes' in data) || isBoundedString(data.notes, 0, 500)) &&
+        (!('rolledBack' in data) || data.rolledBack is bool) &&
+        (!('rolledBackAt' in data) || isBoundedString(data.rolledBackAt, 0, 50)) &&
         (!('importedByName' in data) || isBoundedString(data.importedByName, 0, 120)) &&
         (!('createdAt' in data) || isBoundedString(data.createdAt, 0, 50));
     }
@@ -597,7 +606,12 @@ service cloud.firestore {
       allow get: if isValidId(logId) && isAdmin();
       allow list: if isAdmin();
       allow create: if isAdmin() && isValidId(logId) && isValidImportLog(incoming());
-      allow update, delete: if false;
+      allow update: if isAdmin() && isValidId(logId) && isValidImportLog(incoming()) &&
+        incoming().fileName == existing().fileName &&
+        incoming().importType == existing().importType &&
+        incoming().importedByUid == existing().importedByUid &&
+        incoming().rolledBack == true;
+      allow delete: if false;
     }
 
     match /audit_logs/{logId} {

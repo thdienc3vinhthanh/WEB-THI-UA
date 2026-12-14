@@ -254,9 +254,14 @@ export function WeeklySummaryPage() {
             {selectedWeek && (
               <p className={`text-slate-600 mt-1 ${presentationMode ? 'text-base' : 'text-sm'}`}>
                 Thời gian: <span className="font-semibold">{formatDateDDMMYYYY(selectedWeek.startDate)} – {formatDateDDMMYYYY(selectedWeek.endDate)}</span>
-                {selectedWeek.themeName && (
+                {(activeTheme?.title || selectedWeek.themeName) && (
                   <>
-                    {' '}· Chủ điểm: <span className="font-semibold text-blue-800">{selectedWeek.themeName}</span>
+                    {' '}· Chủ điểm:{' '}
+                    <span className="font-semibold text-blue-800">
+                      {selectedWeek.status === 'finalized'
+                        ? selectedWeek.themeName || activeTheme?.title
+                        : activeTheme?.title || selectedWeek.themeName}
+                    </span>
                   </>
                 )}
               </p>
