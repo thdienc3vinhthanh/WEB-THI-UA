@@ -4,39 +4,51 @@ import {
   Database,
   Download,
   Edit2,
+  Eye,
+  EyeOff,
   FileSpreadsheet,
   History,
   ImagePlus,
+  KeyRound,
   Lock,
   Plus,
   RefreshCw,
   RotateCcw,
   Save,
   Shield,
+  ShieldCheck,
   Sliders,
   Trash2,
   Unlock,
   Upload,
+  UserPlus,
   Users,
   X,
 } from 'lucide-react';
 import { AccessGate } from '../components/AccessGate';
 import { DateInputWithDay } from '../components/DateInputWithDay';
 import { HistoricalImportPanel } from '../components/HistoricalImportPanel';
+import { BOOTSTRAP_ADMIN_EMAIL } from '../constants/schoolData';
 import { useApp } from '../contexts/AppContext';
 import {
+  deleteStaffInviteAndCleanup,
+  deleteUserAccountAndAdminMarker,
   exportFullDatabaseBackup,
   hardDeleteDocument,
   hardDeleteDocumentsBatch,
+  provisionUserAccountWithCredentials,
   restoreDatabaseFromBackup,
   restoreDocument,
+  saveStaffInviteWithUserSync,
   syncDefaultWeeklyThemes,
+  updateUserAccountAndAdminMarker,
   upsertDocument,
 } from '../services/firestoreService';
 import {
   CompetitionWeek,
   PublicAnnouncement,
   StaffInvite,
+  UserAccount,
   ViolationType,
   WeeklyTheme,
 } from '../types';
@@ -54,6 +66,8 @@ type SettingsTab = 'weeks' | 'themes' | 'violations' | 'school' | 'accounts' | '
 export function SettingsPage() {
   const {
     effectiveRole,
+    isOwnerAdmin,
+    firebaseUser,
     settings,
     classes,
     weeks,
@@ -124,15 +138,21 @@ export function SettingsPage() {
   const [annContent, setAnnContent] = useState('');
 
   // Staff Invite / Account form
+  const [accountCreateMode, setAccountCreateMode] = useState<'google_invite' | 'email_password'>('google_invite');
   const [editingInviteId, setEditingInviteId] = useState<string | null>(null);
+  const [editingUserId, setEditingUserId] = useState<string | null>(null);
   const [invEmail, setInvEmail] = useState('');
   const [invName, setInvName] = useState('');
-  const [invRole, setInvRole] = useState<'gvcn' | 'admin'>('gvcn');
+  const [invPassword, setInvPassword] = useState('');
+  const [showInvPassword, setShowInvPassword] = useState(false);
+  const [invRole, setInvRole] = useState<'gvcn' | 'admin'>('admin');
   const [invClassIds, setInvClassIds] = useState<string[]>([]);
+  const [savingAccount, setSavingAccount] = useState(false);
+  const [accountFeedback, setAccountFeedback] = useState<{ type: 'success' | 'error' | 'info'; message: string } | null>(null);
 
-  // Generic item deletion confirmation (weeks, themes, announcements, staff invites)
+  // Generic item deletion confirmation (weeks, themes, announcements, staff invites, active users)
   const [itemDeleteConfirm, setItemDeleteConfirm] = useState<{
-    type: 'week' | 'theme' | 'announcement' | 'invite';
+    type: 'week' | 'theme' | 'announcement' | 'invite' | 'user';
     id: string;
     label: string;
   } | null>(null);
@@ -576,45 +596,210 @@ export function SettingsPage() {
     setAnnContent(ann.content);
   };
 
-  const handleSaveStaffInvite = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!invEmail.trim() || !invName.trim()) return;
-    const cleanEmail = invEmail.trim().toLowerCase().slice(0, 160);
-    const key = editingInviteId || emailToKey(cleanEmail);
-    const existing = editingInviteId ? staffInvites.find((i) => i.id === editingInviteId) : undefined;
-    const isNew = !editingInviteId;
-    const invite: StaffInvite = {
-      id: key,
-      email: existing ? existing.email : cleanEmail,
-      displayName: invName.trim().slice(0, 120),
-      role: invRole,
-      assignedClassIds: invRole === 'gvcn' ? invClassIds.slice(0, 35) : [],
-      active: existing ? existing.active : true,
-    };
-    await upsertDocument(
-      'staff_invites',
-      invite,
-      `${isNew ? 'Cấp quyền' : 'Cập nhật quyền'} ${invRole} cho email ${invite.email}`,
-      isNew
-    );
-    showToast(
-      isNew
-        ? `Đã cấp quyền ${invRole.toUpperCase()} cho ${invite.email}.`
-        : `Đã lưu thay đổi phân quyền cho ${invite.email}.`
-    );
+  const resetAccountForm = () => {
     setEditingInviteId(null);
+    setEditingUserId(null);
     setInvEmail('');
     setInvName('');
-    setInvRole('gvcn');
+    setInvPassword('');
+    setShowInvPassword(false);
+    setInvRole('admin');
     setInvClassIds([]);
   };
 
+  const handleSaveStaffInvite = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!invEmail.trim() || !invName.trim()) return;
+    setAccountFeedback(null);
+    const cleanEmail = invEmail.trim().toLowerCase().slice(0, 160);
+    const cleanName = invName.trim().slice(0, 120);
+
+    if (cleanEmail === BOOTSTRAP_ADMIN_EMAIL && (editingUserId || editingInviteId)) {
+      showToast('Tài khoản Admin gốc luôn giữ toàn quyền và không cần chỉnh sửa tại đây.', 'info');
+      return;
+    }
+
+    setSavingAccount(true);
+    try {
+      // Editing an already-activated user account directly
+      if (editingUserId) {
+        const targetUser = users.find((u) => u.id === editingUserId || u.uid === editingUserId);
+        if (!targetUser) {
+          showToast('Không tìm thấy tài khoản cần cập nhật.', 'error');
+          return;
+        }
+        await updateUserAccountAndAdminMarker({
+          user: targetUser,
+          updates: {
+            displayName: cleanName,
+            role: invRole,
+            assignedClassIds: invRole === 'gvcn' ? invClassIds.slice(0, 35) : [],
+            active: targetUser.active,
+          },
+          staffInvites,
+          summary: `Cập nhật phân quyền tài khoản ${targetUser.email} -> ${invRole.toUpperCase()}`,
+        });
+        showToast(`Đã lưu thay đổi tài khoản ${targetUser.email} (${invRole === 'admin' ? 'Admin' : 'GVCN'}).`);
+        resetAccountForm();
+        return;
+      }
+
+      // Creating a brand-new Email + Password account via secondary Auth app
+      if (!editingInviteId && accountCreateMode === 'email_password') {
+        if (invPassword.length < 6) {
+          setAccountFeedback({
+            type: 'error',
+            message: 'Mật khẩu phải có ít nhất 6 ký tự.',
+          });
+          return;
+        }
+        const created = await provisionUserAccountWithCredentials({
+          email: cleanEmail,
+          password: invPassword,
+          displayName: cleanName,
+          role: invRole,
+          assignedClassIds: invRole === 'gvcn' ? invClassIds.slice(0, 35) : [],
+        });
+        const roleLabel = invRole === 'admin' ? 'Quản trị viên (Admin — Full chức năng)' : 'Giáo viên chủ nhiệm (GVCN)';
+        const msg = created.verificationSent
+          ? `Đã tạo tài khoản ${roleLabel} cho ${created.email}. Đã gửi email xác minh đến hộp thư ${created.email} — người dùng cần nhấn liên kết xác minh trong email trước khi đăng nhập lần đầu.`
+          : `Đã tạo tài khoản ${roleLabel} cho ${created.email}. Người dùng có thể đăng nhập bằng Email/Mật khẩu (hoặc Google nếu dùng Gmail).`;
+        setAccountFeedback({ type: 'success', message: msg });
+        showToast(`Đã tạo tài khoản ${invRole.toUpperCase()} cho ${created.email}.`);
+        resetAccountForm();
+        return;
+      }
+
+      // Google invite create or edit (also syncs existing activated users automatically)
+      const key = editingInviteId || emailToKey(cleanEmail);
+      const existing = editingInviteId ? staffInvites.find((i) => i.id === editingInviteId) : undefined;
+      const isNew = !editingInviteId;
+      const invite: StaffInvite = {
+        id: key,
+        email: existing ? existing.email : cleanEmail,
+        displayName: cleanName,
+        role: invRole,
+        assignedClassIds: invRole === 'gvcn' ? invClassIds.slice(0, 35) : [],
+        active: existing ? existing.active : true,
+      };
+      const syncedCount = await saveStaffInviteWithUserSync({
+        invite,
+        isNew,
+        existingUsers: users,
+      });
+      const successMsg =
+        invRole === 'admin'
+          ? `Đã cấp quyền Quản trị viên (Full chức năng) cho ${invite.email}. Người này chỉ cần nhấn "Đăng nhập" → "Đăng nhập bằng Google" bằng đúng email trên là có toàn quyền Admin.`
+          : `Đã cấp quyền GVCN cho ${invite.email}.`;
+      setAccountFeedback({
+        type: 'success',
+        message: syncedCount > 0 ? `${successMsg} (Đã đồng bộ ngay với tài khoản đang hoạt động.)` : successMsg,
+      });
+      showToast(
+        isNew
+          ? `Đã cấp quyền ${invRole.toUpperCase()} cho ${invite.email}.`
+          : `Đã lưu thay đổi phân quyền cho ${invite.email}.`
+      );
+      resetAccountForm();
+    } catch (err) {
+      const rawMsg = err instanceof Error ? err.message : 'Không thể lưu tài khoản.';
+      let friendlyMsg = rawMsg;
+      if (rawMsg.includes('operation-not-allowed')) {
+        friendlyMsg =
+          'Phương thức tạo tài khoản Email/Mật khẩu chưa được bật trong Firebase Console (Authentication → Sign-in method → Email/Password). Bạn hãy bật phương thức này trong Firebase Console, hoặc chuyển sang "Cách 1: Cấp quyền qua Google" để dùng ngay mà không cần mật khẩu.';
+      } else if (rawMsg.includes('email-already-in-use')) {
+        friendlyMsg =
+          'Email này đã có tài khoản Firebase Authentication trước đó. Hãy chuyển sang "Cách 1: Cấp quyền qua Google" để cấp quyền Admin/GVCN cho email này ngay.';
+      } else if (rawMsg.includes('invalid-email')) {
+        friendlyMsg = 'Địa chỉ email không hợp lệ. Vui lòng kiểm tra lại.';
+      } else if (rawMsg.includes('weak-password')) {
+        friendlyMsg = 'Mật khẩu quá yếu. Vui lòng chọn mật khẩu từ 6 ký tự trở lên.';
+      }
+      setAccountFeedback({ type: 'error', message: friendlyMsg });
+      showToast(friendlyMsg, 'error');
+    } finally {
+      setSavingAccount(false);
+    }
+  };
+
   const handleEditStaffInvite = (inv: StaffInvite) => {
+    setAccountFeedback(null);
+    setEditingUserId(null);
     setEditingInviteId(inv.id);
+    setAccountCreateMode('google_invite');
     setInvEmail(inv.email);
     setInvName(inv.displayName);
+    setInvPassword('');
     setInvRole(inv.role);
     setInvClassIds(inv.assignedClassIds || []);
+  };
+
+  const handleEditUserAccount = (usr: UserAccount) => {
+    setAccountFeedback(null);
+    setEditingInviteId(null);
+    setEditingUserId(usr.id);
+    setAccountCreateMode('google_invite');
+    setInvEmail(usr.email);
+    setInvName(usr.displayName);
+    setInvPassword('');
+    setInvRole(usr.role);
+    setInvClassIds(usr.assignedClassIds || []);
+  };
+
+  const handleToggleUserActive = async (usr: UserAccount) => {
+    try {
+      await updateUserAccountAndAdminMarker({
+        user: usr,
+        updates: {
+          displayName: usr.displayName,
+          role: usr.role,
+          assignedClassIds: usr.assignedClassIds || [],
+          active: !usr.active,
+        },
+        staffInvites,
+        summary: `${!usr.active ? 'Kích hoạt' : 'Tạm khóa'} tài khoản ${usr.email}`,
+      });
+      showToast(`${!usr.active ? 'Đã kích hoạt lại' : 'Đã tạm khóa'} tài khoản ${usr.email}.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Lỗi cập nhật trạng thái tài khoản.', 'error');
+    }
+  };
+
+  const handleQuickSwitchUserRole = async (usr: UserAccount) => {
+    const nextRole: 'admin' | 'gvcn' = usr.role === 'admin' ? 'gvcn' : 'admin';
+    try {
+      await updateUserAccountAndAdminMarker({
+        user: usr,
+        updates: {
+          displayName: usr.displayName,
+          role: nextRole,
+          assignedClassIds: nextRole === 'gvcn' ? usr.assignedClassIds || [] : [],
+          active: usr.active,
+        },
+        staffInvites,
+        summary: `Đổi vai trò ${usr.email} từ ${usr.role.toUpperCase()} sang ${nextRole.toUpperCase()}`,
+      });
+      showToast(
+        nextRole === 'admin'
+          ? `Đã nâng quyền ${usr.email} lên Quản trị viên (Admin — Full chức năng).`
+          : `Đã chuyển ${usr.email} về vai trò GVCN.`
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Lỗi thay đổi vai trò.', 'error');
+    }
+  };
+
+  const handleToggleInviteActive = async (inv: StaffInvite) => {
+    try {
+      await saveStaffInviteWithUserSync({
+        invite: { ...inv, active: !inv.active },
+        isNew: false,
+        existingUsers: users,
+      });
+      showToast(`${!inv.active ? 'Đã kích hoạt' : 'Đã tạm khóa'} quyền cho ${inv.email}.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Lỗi cập nhật trạng thái quyền.', 'error');
+    }
   };
 
   const handleConfirmDeleteItem = async () => {
@@ -654,15 +839,25 @@ export function SettingsPage() {
         }
         showToast('Đã xóa thông báo.');
       } else if (itemDeleteConfirm.type === 'invite') {
-        await hardDeleteDocument('staff_invites', itemDeleteConfirm.id, itemDeleteConfirm.label);
+        const targetInvite = staffInvites.find((i) => i.id === itemDeleteConfirm.id);
+        if (targetInvite) {
+          await deleteStaffInviteAndCleanup({ invite: targetInvite, existingUsers: users });
+        } else {
+          await hardDeleteDocument('staff_invites', itemDeleteConfirm.id, itemDeleteConfirm.label);
+        }
         if (editingInviteId === itemDeleteConfirm.id) {
-          setEditingInviteId(null);
-          setInvEmail('');
-          setInvName('');
-          setInvRole('gvcn');
-          setInvClassIds([]);
+          resetAccountForm();
         }
         showToast(`Đã xóa phân quyền ${itemDeleteConfirm.label}.`);
+      } else if (itemDeleteConfirm.type === 'user') {
+        const targetUser = users.find((u) => u.id === itemDeleteConfirm.id || u.uid === itemDeleteConfirm.id);
+        if (targetUser) {
+          await deleteUserAccountAndAdminMarker({ user: targetUser, staffInvites });
+        }
+        if (editingUserId === itemDeleteConfirm.id) {
+          resetAccountForm();
+        }
+        showToast(`Đã xóa tài khoản phân quyền ${itemDeleteConfirm.label}.`);
       }
       setItemDeleteConfirm(null);
     } catch (err) {
@@ -708,23 +903,34 @@ export function SettingsPage() {
             { id: 'themes', label: 'Chủ điểm tuần', icon: Sliders },
             { id: 'violations', label: 'Danh mục vi phạm', icon: Shield },
             { id: 'school', label: 'Trường, Logo & Thông báo', icon: ImagePlus },
-            { id: 'accounts', label: 'Tài khoản & Phân quyền', icon: Users },
+            { id: 'accounts', label: 'Tài khoản & Phân quyền', icon: Users, ownerOnly: true },
             { id: 'import_excel', label: 'Nhập dữ liệu thi đua từ Excel', icon: FileSpreadsheet },
             { id: 'backup', label: 'Sao lưu, Khôi phục & Nhật ký', icon: Database },
-          ] as const
+          ] as ReadonlyArray<{
+            id: SettingsTab;
+            label: string;
+            icon: React.ComponentType<{ className?: string }>;
+            ownerOnly?: boolean;
+          }>
         ).map((item) => {
           const Icon = item.icon;
+          const lockedForCurrentAdmin = Boolean(item.ownerOnly && !isOwnerAdmin);
           return (
             <button
               key={item.id}
               type="button"
               onClick={() => setTab(item.id)}
               className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors ${
-                tab === item.id ? 'bg-blue-700 text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                tab === item.id
+                  ? 'bg-blue-700 text-white'
+                  : lockedForCurrentAdmin
+                  ? 'bg-slate-100 text-slate-400 hover:bg-slate-200'
+                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
               }`}
             >
               <Icon className="w-3.5 h-3.5" />
               {item.label}
+              {lockedForCurrentAdmin && <Lock className="w-3 h-3" />}
             </button>
           );
         })}
@@ -1656,46 +1862,152 @@ export function SettingsPage() {
         </div>
       )}
 
-      {/* 5. Accounts & Permissions */}
-      {tab === 'accounts' && (
+      {/* 5. Accounts & Permissions (Owner Admin only) */}
+      {tab === 'accounts' && !isOwnerAdmin && (
+        <AccessGate
+          title="Chỉ tài khoản Quản trị viên chính mới được chỉnh Tài khoản & Phân quyền"
+          description={`Tài khoản của bạn vẫn có toàn quyền cập nhật dữ liệu và các cài đặt khác, nhưng mục "Tài khoản & Phân quyền" chỉ dành riêng cho tài khoản chủ quản (${BOOTSTRAP_ADMIN_EMAIL}).`}
+        />
+      )}
+
+      {tab === 'accounts' && isOwnerAdmin && (
         <div className="space-y-5">
           <form onSubmit={handleSaveStaffInvite} className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-            <h3 className="text-sm font-bold text-slate-900">
-              {editingInviteId
-                ? 'Chỉnh sửa phân quyền tài khoản'
-                : 'Cấp quyền tài khoản Giáo viên chủ nhiệm / Quản trị viên'}
-            </h3>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <input
-                type="email"
-                required
-                disabled={Boolean(editingInviteId)}
-                maxLength={160}
-                value={invEmail}
-                onChange={(e) => setInvEmail(e.target.value)}
-                placeholder="Email Google (@cantho.edu.vn / @gmail.com)"
-                className="px-3 py-2 text-sm border border-slate-300 rounded-lg disabled:bg-slate-100"
-              />
-              <input
-                type="text"
-                required
-                maxLength={120}
-                value={invName}
-                onChange={(e) => setInvName(e.target.value)}
-                placeholder="Họ và tên giáo viên"
-                className="px-3 py-2 text-sm border border-slate-300 rounded-lg"
-              />
-              <select
-                value={invRole}
-                onChange={(e) => setInvRole(e.target.value as 'gvcn' | 'admin')}
-                className="px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
-              >
-                <option value="gvcn">Giáo viên chủ nhiệm (GVCN)</option>
-                <option value="admin">Quản trị viên Đoàn trường (Admin)</option>
-              </select>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                  <UserPlus className="w-4 h-4 text-blue-700" />
+                  {editingUserId
+                    ? 'Chỉnh sửa tài khoản đã kích hoạt'
+                    : editingInviteId
+                    ? 'Chỉnh sửa phân quyền email'
+                    : 'Tạo & Cấp quyền tài khoản Quản trị viên (Admin) / GVCN'}
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Tài khoản Quản trị viên (Admin) được tạo thêm có đầy đủ 100% chức năng cập nhật dữ liệu, tổng kết và cài đặt như tài khoản Admin chính.
+                </p>
+              </div>
             </div>
 
-            {invRole === 'gvcn' && (
+            {/* Method selector (only when creating new) */}
+            {!editingInviteId && !editingUserId && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAccountCreateMode('google_invite');
+                    setAccountFeedback(null);
+                  }}
+                  className={`text-left p-3.5 rounded-xl border transition-colors ${
+                    accountCreateMode === 'google_invite'
+                      ? 'bg-blue-50 border-blue-600 ring-1 ring-blue-600'
+                      : 'bg-slate-50 border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  <div className="flex items-center gap-2 text-xs font-bold text-slate-900">
+                    <ShieldCheck className="w-4 h-4 text-blue-700" />
+                    Cách 1: Cấp quyền qua Email Google (Khuyên dùng)
+                  </div>
+                  <p className="text-[11px] text-slate-600 mt-1">
+                    Không cần mật khẩu. Người được cấp chỉ cần bấm &ldquo;Đăng nhập bằng Google&rdquo; bằng đúng email này là vào toàn quyền ngay.
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAccountCreateMode('email_password');
+                    setAccountFeedback(null);
+                  }}
+                  className={`text-left p-3.5 rounded-xl border transition-colors ${
+                    accountCreateMode === 'email_password'
+                      ? 'bg-blue-50 border-blue-600 ring-1 ring-blue-600'
+                      : 'bg-slate-50 border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  <div className="flex items-center gap-2 text-xs font-bold text-slate-900">
+                    <KeyRound className="w-4 h-4 text-blue-700" />
+                    Cách 2: Tạo tài khoản Email &amp; Mật khẩu riêng
+                  </div>
+                  <p className="text-[11px] text-slate-600 mt-1">
+                    Cấp email + mật khẩu đăng nhập trực tiếp (yêu cầu bật Email/Password trong Firebase Console và xác minh email lần đầu).
+                  </p>
+                </button>
+              </div>
+            )}
+
+            <div className={`grid grid-cols-1 gap-3 ${!editingInviteId && !editingUserId && accountCreateMode === 'email_password' ? 'sm:grid-cols-2 lg:grid-cols-4' : 'sm:grid-cols-3'}`}>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Email đăng nhập</label>
+                <input
+                  type="email"
+                  required
+                  disabled={Boolean(editingInviteId || editingUserId)}
+                  maxLength={160}
+                  value={invEmail}
+                  onChange={(e) => setInvEmail(e.target.value)}
+                  placeholder="ten_admin@cantho.edu.vn / @gmail.com"
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg disabled:bg-slate-100"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Họ và tên cán bộ / giáo viên</label>
+                <input
+                  type="text"
+                  required
+                  maxLength={120}
+                  value={invName}
+                  onChange={(e) => setInvName(e.target.value)}
+                  placeholder="Nguyễn Văn A"
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                />
+              </div>
+
+              {!editingInviteId && !editingUserId && accountCreateMode === 'email_password' && (
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Mật khẩu (tối thiểu 6 ký tự)</label>
+                  <div className="relative">
+                    <input
+                      type={showInvPassword ? 'text' : 'password'}
+                      required
+                      minLength={6}
+                      maxLength={100}
+                      value={invPassword}
+                      onChange={(e) => setInvPassword(e.target.value)}
+                      placeholder="Nhập mật khẩu đăng nhập"
+                      className="w-full pl-3 pr-9 py-2 text-sm border border-slate-300 rounded-lg"
+                      autoComplete="new-password"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowInvPassword((prev) => !prev)}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-500 hover:text-slate-800"
+                      aria-label={showInvPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
+                    >
+                      {showInvPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Vai trò phân quyền</label>
+                <select
+                  value={invRole}
+                  onChange={(e) => setInvRole(e.target.value as 'gvcn' | 'admin')}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white font-medium"
+                >
+                  <option value="admin">Quản trị viên (Admin — Full chức năng)</option>
+                  <option value="gvcn">Giáo viên chủ nhiệm (GVCN)</option>
+                </select>
+              </div>
+            </div>
+
+            {invRole === 'admin' ? (
+              <div className="p-3 bg-blue-50 border border-blue-200 rounded-lg text-xs text-blue-900">
+                <strong>Quyền Quản trị viên (Full chức năng):</strong> Được phép sử dụng toàn bộ 12 mục (nhập vi phạm, sổ đầu bài, vệ sinh, phong trào, tổng kết công bố tuần, xuất/nhập Excel, quản lý học sinh &amp; cài đặt hệ thống).
+              </div>
+            ) : (
               <div>
                 <div className="text-xs font-medium text-slate-700 mb-1.5">Chọn lớp chủ nhiệm được phép xem:</div>
                 <div className="flex flex-wrap gap-1.5">
@@ -1722,23 +2034,41 @@ export function SettingsPage() {
               </div>
             )}
 
-            <div className="flex items-center gap-2">
+            {accountFeedback && (
+              <div
+                className={`p-3 rounded-lg border text-xs leading-relaxed ${
+                  accountFeedback.type === 'error'
+                    ? 'bg-red-50 border-red-200 text-red-800'
+                    : accountFeedback.type === 'info'
+                    ? 'bg-amber-50 border-amber-200 text-amber-900'
+                    : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                }`}
+              >
+                {accountFeedback.message}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="submit"
-                className="inline-flex items-center gap-1.5 px-4 py-2 bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold rounded-lg"
+                disabled={savingAccount}
+                className="inline-flex items-center gap-1.5 px-4 py-2 bg-blue-700 hover:bg-blue-800 disabled:opacity-60 text-white text-xs font-bold rounded-lg"
               >
                 <Save className="w-3.5 h-3.5" />
-                {editingInviteId ? 'Lưu thay đổi' : 'Cấp quyền truy cập'}
+                {savingAccount
+                  ? 'Đang xử lý...'
+                  : editingInviteId || editingUserId
+                  ? 'Lưu thay đổi'
+                  : accountCreateMode === 'email_password'
+                  ? 'Tạo tài khoản ngay'
+                  : 'Cấp quyền truy cập'}
               </button>
-              {editingInviteId && (
+              {(editingInviteId || editingUserId) && (
                 <button
                   type="button"
                   onClick={() => {
-                    setEditingInviteId(null);
-                    setInvEmail('');
-                    setInvName('');
-                    setInvRole('gvcn');
-                    setInvClassIds([]);
+                    resetAccountForm();
+                    setAccountFeedback(null);
                   }}
                   className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold rounded-lg"
                 >
@@ -1748,65 +2078,202 @@ export function SettingsPage() {
             </div>
           </form>
 
+          {/* Activated user accounts */}
+          <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-bold text-slate-900">
+                Tài khoản đã kích hoạt trên hệ thống ({users.length})
+              </h3>
+              <span className="text-xs text-slate-500">
+                {users.filter((u) => u.role === 'admin' && u.active).length} Quản trị viên ·{' '}
+                {users.filter((u) => u.role === 'gvcn' && u.active).length} GVCN
+              </span>
+            </div>
+
+            {users.length === 0 ? (
+              <p className="text-xs text-slate-500">Chưa có tài khoản nào được kích hoạt.</p>
+            ) : (
+              <div className="divide-y divide-slate-100 text-xs">
+                {[...users]
+                  .sort((a, b) => {
+                    if (a.role !== b.role) return a.role === 'admin' ? -1 : 1;
+                    return a.email.localeCompare(b.email);
+                  })
+                  .map((usr) => {
+                    const isBootstrap = usr.email.trim().toLowerCase() === BOOTSTRAP_ADMIN_EMAIL;
+                    const isSelf = firebaseUser?.uid === usr.uid;
+                    return (
+                      <div
+                        key={usr.id}
+                        className={`py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${
+                          editingUserId === usr.id ? 'bg-blue-50/50 px-2 rounded-lg' : ''
+                        }`}
+                      >
+                        <div className="space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-bold text-slate-900">{usr.displayName}</span>
+                            <span className="font-mono text-slate-600">{usr.email}</span>
+                            <span
+                              className={`px-2 py-0.5 rounded font-bold text-[11px] ${
+                                usr.role === 'admin'
+                                  ? 'bg-blue-100 text-blue-800'
+                                  : 'bg-emerald-100 text-emerald-800'
+                              }`}
+                            >
+                              {usr.role === 'admin' ? 'ADMIN (FULL CHỨC NĂNG)' : 'GVCN'}
+                            </span>
+                            {isBootstrap && (
+                              <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800 font-semibold text-[11px]">
+                                Admin gốc
+                              </span>
+                            )}
+                            {isSelf && (
+                              <span className="px-2 py-0.5 rounded bg-slate-200 text-slate-700 font-semibold text-[11px]">
+                                Đang đăng nhập
+                              </span>
+                            )}
+                          </div>
+                          {usr.role === 'gvcn' && usr.assignedClassIds?.length > 0 && (
+                            <div className="text-slate-500">
+                              Lớp phụ trách: {usr.assignedClassIds.map((id) => id.replace('class_', '')).join(', ')}
+                            </div>
+                          )}
+                        </div>
+
+                        {!isBootstrap && (
+                          <div className="flex flex-wrap items-center gap-2 shrink-0">
+                            {!isSelf && (
+                              <button
+                                type="button"
+                                onClick={() => handleQuickSwitchUserRole(usr)}
+                                className="px-2.5 py-1 rounded font-semibold bg-indigo-50 hover:bg-indigo-100 text-indigo-700"
+                              >
+                                {usr.role === 'admin' ? 'Chuyển về GVCN' : 'Nâng lên Admin'}
+                              </button>
+                            )}
+                            {!isSelf && (
+                              <button
+                                type="button"
+                                onClick={() => handleToggleUserActive(usr)}
+                                className={`px-2.5 py-1 rounded font-semibold ${
+                                  usr.active ? 'bg-emerald-50 text-emerald-700' : 'bg-red-50 text-red-700'
+                                }`}
+                              >
+                                {usr.active ? 'Đang kích hoạt' : 'Đã tạm khóa'}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => handleEditUserAccount(usr)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-md"
+                            >
+                              <Edit2 className="w-3.5 h-3.5" />
+                              Sửa
+                            </button>
+                            {!isSelf && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setItemDeleteConfirm({
+                                    type: 'user',
+                                    id: usr.id,
+                                    label: `${usr.displayName} (${usr.email})`,
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-red-600 bg-red-50 hover:bg-red-100 rounded-md"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                Xóa
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+              </div>
+            )}
+          </div>
+
+          {/* Pre-authorized email invites */}
           <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
             <h3 className="text-sm font-bold text-slate-900">
-              Danh sách email đã cấp quyền ({staffInvites.length}) & Tài khoản đã kích hoạt ({users.length})
+              Danh sách email đã cấp quyền / chờ đăng nhập ({staffInvites.length})
             </h3>
-            <div className="divide-y divide-slate-100 text-xs">
-              {staffInvites.map((inv) => (
-                <div
-                  key={inv.id}
-                  className={`py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${
-                    editingInviteId === inv.id ? 'bg-blue-50/50 px-2 rounded-lg' : ''
-                  }`}
-                >
-                  <div>
-                    <span className="font-bold text-slate-900">{inv.displayName}</span> ·{' '}
-                    <span className="font-mono text-slate-600">{inv.email}</span>
-                    <div className="text-slate-500 mt-0.5">
-                      Vai trò: <strong>{inv.role.toUpperCase()}</strong>
-                      {inv.assignedClassIds.length > 0 &&
-                        ` · Lớp: ${inv.assignedClassIds.map((id) => id.replace('class_', '')).join(', ')}`}
-                    </div>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        upsertDocument('staff_invites', { ...inv, active: !inv.active }, `Đổi trạng thái quyền ${inv.email}`, false)
-                      }
-                      className={`px-2.5 py-1 rounded font-semibold ${
-                        inv.active ? 'bg-emerald-50 text-emerald-700' : 'bg-red-50 text-red-700'
+            {staffInvites.length === 0 ? (
+              <p className="text-xs text-slate-500">Chưa có email nào trong danh sách cấp quyền.</p>
+            ) : (
+              <div className="divide-y divide-slate-100 text-xs">
+                {staffInvites.map((inv) => {
+                  const hasActivatedUser = users.some(
+                    (u) => u.email.trim().toLowerCase() === inv.email.trim().toLowerCase()
+                  );
+                  return (
+                    <div
+                      key={inv.id}
+                      className={`py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${
+                        editingInviteId === inv.id ? 'bg-blue-50/50 px-2 rounded-lg' : ''
                       }`}
                     >
-                      {inv.active ? 'Đang kích hoạt' : 'Đã tạm khóa'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleEditStaffInvite(inv)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-md"
-                    >
-                      <Edit2 className="w-3.5 h-3.5" />
-                      Sửa
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setItemDeleteConfirm({
-                          type: 'invite',
-                          id: inv.id,
-                          label: `${inv.displayName} (${inv.email})`,
-                        })
-                      }
-                      className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-red-600 bg-red-50 hover:bg-red-100 rounded-md"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      Xóa
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
+                      <div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-bold text-slate-900">{inv.displayName}</span>
+                          <span>·</span>
+                          <span className="font-mono text-slate-600">{inv.email}</span>
+                          <span
+                            className={`px-2 py-0.5 rounded font-semibold text-[11px] ${
+                              hasActivatedUser
+                                ? 'bg-emerald-50 text-emerald-700'
+                                : 'bg-amber-50 text-amber-700'
+                            }`}
+                          >
+                            {hasActivatedUser ? 'Đã kích hoạt' : 'Chờ đăng nhập lần đầu'}
+                          </span>
+                        </div>
+                        <div className="text-slate-500 mt-0.5">
+                          Vai trò: <strong>{inv.role === 'admin' ? 'ADMIN (FULL CHỨC NĂNG)' : 'GVCN'}</strong>
+                          {inv.assignedClassIds.length > 0 &&
+                            ` · Lớp: ${inv.assignedClassIds.map((id) => id.replace('class_', '')).join(', ')}`}
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => handleToggleInviteActive(inv)}
+                          className={`px-2.5 py-1 rounded font-semibold ${
+                            inv.active ? 'bg-emerald-50 text-emerald-700' : 'bg-red-50 text-red-700'
+                          }`}
+                        >
+                          {inv.active ? 'Đang kích hoạt' : 'Đã tạm khóa'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleEditStaffInvite(inv)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-md"
+                        >
+                          <Edit2 className="w-3.5 h-3.5" />
+                          Sửa
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setItemDeleteConfirm({
+                              type: 'invite',
+                              id: inv.id,
+                              label: `${inv.displayName} (${inv.email})`,
+                            })
+                          }
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-red-600 bg-red-50 hover:bg-red-100 rounded-md"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          Xóa
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
       )}

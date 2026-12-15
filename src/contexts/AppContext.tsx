@@ -32,7 +32,15 @@ import {
   WeeklyResult,
   WeeklyTheme,
 } from '../types';
-import { auth, db, handleFirestoreError, OperationType, signOutUser, testConnection } from '../services/firebase';
+import {
+  auth,
+  db,
+  handleFirestoreError,
+  OperationType,
+  reloadCurrentUserSession,
+  signOutUser,
+  testConnection,
+} from '../services/firebase';
 import { bootstrapSchoolDataIfEmpty, resolveOrCreateUserAccount, syncDefaultWeeklyThemes } from '../services/firestoreService';
 
 interface AppContextValue {
@@ -43,12 +51,14 @@ interface AppContextValue {
   isNormalModeForced: boolean;
   setNormalModeForced: (val: boolean) => void;
   effectiveRole: UserRole;
+  isOwnerAdmin: boolean;
   assignedClassIds: string[];
   loadingData: boolean;
   toast: { type: 'success' | 'error' | 'info'; message: string } | null;
   showToast: (message: string, type?: 'success' | 'error' | 'info') => void;
   logout: () => Promise<void>;
   refreshAllData: () => Promise<void>;
+  refreshAuthSession: () => Promise<boolean>;
 
   // Data collections
   settings: SettingPublic;
@@ -145,6 +155,22 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return unsub;
   }, []);
 
+  // Keep current user's role/status synchronized in real time when Admin updates permissions
+  useEffect(() => {
+    if (!authReady || !firebaseUser?.uid || !firebaseUser.emailVerified) return;
+    return onSnapshot(
+      doc(db, 'users', firebaseUser.uid),
+      (snap) => {
+        if (snap.exists()) {
+          setUserAccount({ id: snap.id, ...(snap.data() as Omit<UserAccount, 'id'>) });
+        } else if (firebaseUser.email !== BOOTSTRAP_ADMIN_EMAIL) {
+          setUserAccount(null);
+        }
+      },
+      (err) => console.warn('User profile listener warning:', err)
+    );
+  }, [authReady, firebaseUser?.uid, firebaseUser?.emailVerified, firebaseUser?.email]);
+
   const role: UserRole = useMemo(() => {
     if (!firebaseUser || !firebaseUser.emailVerified) return 'public';
     if (firebaseUser.email === BOOTSTRAP_ADMIN_EMAIL) return 'admin';
@@ -154,6 +180,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, [firebaseUser, userAccount]);
 
   const effectiveRole: UserRole = isNormalModeForced ? 'public' : role;
+  const isOwnerAdmin = useMemo(
+    () =>
+      effectiveRole === 'admin' &&
+      Boolean(firebaseUser?.emailVerified) &&
+      (firebaseUser?.email || '').trim().toLowerCase() === BOOTSTRAP_ADMIN_EMAIL.toLowerCase(),
+    [effectiveRole, firebaseUser?.email, firebaseUser?.emailVerified]
+  );
   const assignedClassIds = useMemo(
     () => (role === 'gvcn' && userAccount?.assignedClassIds ? userAccount.assignedClassIds : []),
     [role, userAccount]
@@ -272,40 +305,80 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     };
   }, [authReady]);
 
-  // Subscribe to Weekly Results (scoped strictly so public queries ONLY published==true!)
+  // Subscribe to Weekly Results (all weeks including provisional results for Mục 6 & Mục 9)
   useEffect(() => {
     if (!authReady) return;
-    if (effectiveRole === 'admin') {
-      return onSnapshot(
-        query(collection(db, 'weekly_results'), limit(3000)),
-        (snap) => {
-          setWeeklyResults(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<WeeklyResult, 'id'>) })));
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'weekly_results')
-      );
-    }
-
-    // Public or GVCN: read published results
-    const qPub = query(collection(db, 'weekly_results'), where('published', '==', true), limit(3000));
     return onSnapshot(
-      qPub,
+      query(collection(db, 'weekly_results'), limit(3000)),
       (snap) => {
         setWeeklyResults(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<WeeklyResult, 'id'>) })));
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'weekly_results')
     );
-  }, [authReady, effectiveRole]);
+  }, [authReady]);
 
-  // Subscribe to Private Collections ONLY when authenticated as Admin or GVCN (and not forced into Normal Mode)
+  // Subscribe to Emulation & Discipline Transparency Collections (needed for Bình thường provisional ranking & full Excel exports)
+  useEffect(() => {
+    if (!authReady) return;
+    const unsubs: Array<() => void> = [];
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'students'), limit(2500)),
+        (snap) => setStudents(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Student, 'id'>) }))),
+        (err) => handleFirestoreError(err, OperationType.LIST, 'students')
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'violations'), limit(6000)),
+        (snap) => setViolations(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ViolationRecord, 'id'>) }))),
+        (err) => handleFirestoreError(err, OperationType.LIST, 'violations')
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'lesson_records'), limit(5000)),
+        (snap) => setLessonRecords(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<LessonRecord, 'id'>) }))),
+        (err) => handleFirestoreError(err, OperationType.LIST, 'lesson_records')
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'cleaning_records'), limit(4000)),
+        (snap) => setCleaningRecords(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<CleaningRecord, 'id'>) }))),
+        (err) => handleFirestoreError(err, OperationType.LIST, 'cleaning_records')
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'activity_participation'), limit(2000)),
+        (snap) => setParticipations(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ActivityParticipation, 'id'>) }))),
+        (err) => handleFirestoreError(err, OperationType.LIST, 'activity_participation')
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'bonus_records'), limit(3000)),
+        (snap) => setBonusRecords(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<BonusRecord, 'id'>) }))),
+        (err) => handleFirestoreError(err, OperationType.LIST, 'bonus_records')
+      )
+    );
+
+    return () => {
+      unsubs.forEach((fn) => fn());
+    };
+  }, [authReady]);
+
+  // Subscribe to Strictly Private Staff, Feedback, Account & Audit Collections ONLY when authenticated as Admin or GVCN
   useEffect(() => {
     if (!authReady) return;
     if (effectiveRole === 'public') {
-      setStudents([]);
-      setViolations([]);
-      setLessonRecords([]);
-      setCleaningRecords([]);
-      setParticipations([]);
-      setBonusRecords([]);
       setTeachers([]);
       setUsers([]);
       setStaffInvites([]);
@@ -323,59 +396,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (!isAdm && gvcnClasses.length === 0) {
       return;
     }
-
-    const buildScopedQuery = (colName: string, maxDocs: number) =>
-      isAdm
-        ? query(collection(db, colName), limit(maxDocs))
-        : query(collection(db, colName), where('classId', 'in', gvcnClasses), limit(maxDocs));
-
-    unsubs.push(
-      onSnapshot(
-        buildScopedQuery('students', 2500),
-        (snap) => setStudents(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Student, 'id'>) }))),
-        (err) => handleFirestoreError(err, OperationType.LIST, 'students')
-      )
-    );
-
-    unsubs.push(
-      onSnapshot(
-        buildScopedQuery('violations', 6000),
-        (snap) => setViolations(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ViolationRecord, 'id'>) }))),
-        (err) => handleFirestoreError(err, OperationType.LIST, 'violations')
-      )
-    );
-
-    unsubs.push(
-      onSnapshot(
-        buildScopedQuery('lesson_records', 5000),
-        (snap) => setLessonRecords(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<LessonRecord, 'id'>) }))),
-        (err) => handleFirestoreError(err, OperationType.LIST, 'lesson_records')
-      )
-    );
-
-    unsubs.push(
-      onSnapshot(
-        buildScopedQuery('cleaning_records', 4000),
-        (snap) => setCleaningRecords(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<CleaningRecord, 'id'>) }))),
-        (err) => handleFirestoreError(err, OperationType.LIST, 'cleaning_records')
-      )
-    );
-
-    unsubs.push(
-      onSnapshot(
-        buildScopedQuery('activity_participation', 2000),
-        (snap) => setParticipations(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ActivityParticipation, 'id'>) }))),
-        (err) => handleFirestoreError(err, OperationType.LIST, 'activity_participation')
-      )
-    );
-
-    unsubs.push(
-      onSnapshot(
-        buildScopedQuery('bonus_records', 3000),
-        (snap) => setBonusRecords(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<BonusRecord, 'id'>) }))),
-        (err) => handleFirestoreError(err, OperationType.LIST, 'bonus_records')
-      )
-    );
 
     if (uid) {
       const qFeedback = isAdm
@@ -398,20 +418,25 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           (err) => handleFirestoreError(err, OperationType.LIST, 'teachers')
         )
       );
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, 'users'), limit(200)),
-          (snap) => setUsers(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<UserAccount, 'id'>) }))),
-          (err) => handleFirestoreError(err, OperationType.LIST, 'users')
-        )
-      );
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, 'staff_invites'), limit(200)),
-          (snap) => setStaffInvites(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<StaffInvite, 'id'>) }))),
-          (err) => handleFirestoreError(err, OperationType.LIST, 'staff_invites')
-        )
-      );
+      if (isOwnerAdmin) {
+        unsubs.push(
+          onSnapshot(
+            query(collection(db, 'users'), limit(200)),
+            (snap) => setUsers(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<UserAccount, 'id'>) }))),
+            (err) => handleFirestoreError(err, OperationType.LIST, 'users')
+          )
+        );
+        unsubs.push(
+          onSnapshot(
+            query(collection(db, 'staff_invites'), limit(200)),
+            (snap) => setStaffInvites(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<StaffInvite, 'id'>) }))),
+            (err) => handleFirestoreError(err, OperationType.LIST, 'staff_invites')
+          )
+        );
+      } else {
+        setUsers([]);
+        setStaffInvites([]);
+      }
       unsubs.push(
         onSnapshot(
           query(collection(db, 'audit_logs'), limit(300)),
@@ -439,7 +464,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return () => {
       unsubs.forEach((fn) => fn());
     };
-  }, [authReady, effectiveRole, firebaseUser?.uid, assignedClassIds]);
+  }, [authReady, effectiveRole, isOwnerAdmin, firebaseUser?.uid, assignedClassIds]);
 
   const logout = useCallback(async () => {
     await signOutUser();
@@ -453,11 +478,26 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (snap.exists()) {
       setSettings({ id: snap.id, ...(snap.data() as Omit<SettingPublic, 'id'>) });
     }
-    if (effectiveRole === 'admin') {
-      const resSnap = await getDocs(query(collection(db, 'weekly_results'), limit(2000)));
-      setWeeklyResults(resSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<WeeklyResult, 'id'>) })));
+    const resSnap = await getDocs(query(collection(db, 'weekly_results'), limit(3000)));
+    setWeeklyResults(resSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<WeeklyResult, 'id'>) })));
+  }, []);
+
+  const refreshAuthSession = useCallback(async (): Promise<boolean> => {
+    const verified = await reloadCurrentUserSession();
+    const current = auth.currentUser;
+    setFirebaseUser(current ? ({ ...current } as User) : null);
+    if (verified && current) {
+      if (current.email === BOOTSTRAP_ADMIN_EMAIL) {
+        await bootstrapSchoolDataIfEmpty();
+      }
+      const profile = await resolveOrCreateUserAccount();
+      setUserAccount(profile);
+      if (profile) {
+        setNormalModeForced(false);
+      }
     }
-  }, [effectiveRole]);
+    return verified;
+  }, []);
 
   const value: AppContextValue = {
     authReady,
@@ -467,12 +507,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     isNormalModeForced,
     setNormalModeForced,
     effectiveRole,
+    isOwnerAdmin,
     assignedClassIds,
     loadingData,
     toast,
     showToast,
     logout,
     refreshAllData,
+    refreshAuthSession,
     settings,
     schoolYears,
     classes,

@@ -102,23 +102,20 @@ export function ExcelCenterPage() {
     for (const w of sortedWeeksAsc) {
       m.set(
         w.id,
-        isPublic
-          ? weeklyResults.some((r) => r.weekId === w.id && r.published)
-          : weekHasExportableData({
-              week: w,
-              weeklyResults,
-              violations,
-              lessonRecords,
-              cleaningRecords,
-              bonusRecords,
-              participations,
-            })
+        weekHasExportableData({
+          week: w,
+          weeklyResults,
+          violations,
+          lessonRecords,
+          cleaningRecords,
+          bonusRecords,
+          participations,
+        })
       );
     }
     return m;
   }, [
     sortedWeeksAsc,
-    isPublic,
     weeklyResults,
     violations,
     lessonRecords,
@@ -152,26 +149,7 @@ export function ExcelCenterPage() {
     weekDataPresenceMap,
   ]);
 
-  const isPrivateOnlyExportSelected =
-    isPublic &&
-    [
-      'daily_violations',
-      'weekly_violations',
-      'monthly_violations',
-      'class_violations',
-      'student_violations',
-      'cleaning_summary',
-      'activities_summary',
-    ].includes(exportType);
-
   const handleRunExport = async () => {
-    if (isPrivateOnlyExportSelected) {
-      showToast(
-        'Chế độ Bình thường chỉ xuất được báo cáo tổng hợp đã công bố (mục 2.2, 6, 7, 10). Vui lòng đăng nhập để xuất chi tiết vi phạm cá nhân.',
-        'info'
-      );
-      return;
-    }
     setExporting(true);
     try {
       const scopedViolations = violations.filter(
@@ -218,8 +196,8 @@ export function ExcelCenterPage() {
           weeklyResults,
           weeklyThemes,
           allowedClassIds: targetClassIdSet,
-          isAdmin,
-          isPublic,
+          isAdmin: isAdmin || isPublic,
+          isPublic: false,
         });
         const skippedMsg =
           res.skippedWeekNumbers.length > 0
@@ -268,26 +246,38 @@ export function ExcelCenterPage() {
       } else if (exportType === 'weekly_summary') {
         if (!selectedWeek) throw new Error('Chưa chọn tuần thi đua.');
         const theme = weeklyThemes.find((t) => t.id === selectedWeek.themeId);
-        let raw = [];
-        if (isPublic) {
-          raw = weeklyResults.filter(
-            (r) =>
-              r.weekId === selectedWeek.id &&
-              r.published &&
-              targetClassIdSet.has(r.classId)
+        const raw = targetClasses.map((cls) => {
+          const existing = weeklyResults.find(
+            (r) => r.weekId === selectedWeek.id && r.classId === cls.id
           );
-          if (raw.length === 0) {
-            throw new Error(`${selectedWeek.name} chưa được công bố bảng tổng kết thi đua.`);
-          }
-        } else {
-          raw = targetClasses.map((cls) => {
-            const existing = weeklyResults.find(
-              (r) => r.weekId === selectedWeek.id && r.classId === cls.id
-            );
-            if (!isAdmin && existing) return existing;
+          return computeClassWeeklyResult({
+            cls,
+            week: selectedWeek,
+            violations,
+            lessonRecords,
+            cleaningRecords,
+            participations,
+            bonusRecords,
+            theme,
+            existingFrozenResult: existing,
+          });
+        });
+        const grouped = rankWeeklyResultsByGrade(raw, selectedWeek);
+        await exportWeeklySummaryExcel({
+          settings,
+          week: selectedWeek,
+          groupedResults: grouped,
+          fileName: `Tong_ket_thi_dua_${selectedWeek.name.replace(/\s+/g, '_')}.xlsx`,
+        });
+      } else if (exportType === 'semester_summary' || exportType === 'school_comprehensive') {
+        const visibleResults = sortedWeeksAsc.flatMap((w) => {
+          if (!weekDataPresenceMap.get(w.id)) return [];
+          const theme = weeklyThemes.find((t) => t.id === w.themeId);
+          const raw = targetClasses.map((cls) => {
+            const existing = weeklyResults.find((r) => r.weekId === w.id && r.classId === cls.id);
             return computeClassWeeklyResult({
               cls,
-              week: selectedWeek,
+              week: w,
               violations,
               lessonRecords,
               cleaningRecords,
@@ -297,19 +287,9 @@ export function ExcelCenterPage() {
               existingFrozenResult: existing,
             });
           });
-        }
-        const grouped = rankWeeklyResultsByGrade(raw, selectedWeek);
-        await exportWeeklySummaryExcel({
-          settings,
-          week: selectedWeek,
-          groupedResults: grouped,
-          fileName: `Tong_ket_thi_dua_${selectedWeek.name.replace(/\s+/g, '_')}.xlsx`,
+          const ranked = rankWeeklyResultsByGrade(raw, w);
+          return [...ranked['10'], ...ranked['11'], ...ranked['12']];
         });
-      } else if (exportType === 'semester_summary' || exportType === 'school_comprehensive') {
-        const visibleResults = weeklyResults.filter((r) => isAdmin || r.published);
-        if (isPublic && visibleResults.length === 0) {
-          throw new Error('Chưa có tuần thi đua nào được công bố để xuất báo cáo.');
-        }
         await exportSemesterSummaryExcel({
           settings,
           title:
@@ -397,8 +377,7 @@ export function ExcelCenterPage() {
             <div className="p-3.5 bg-blue-50 border border-blue-200 rounded-lg text-xs text-blue-900 flex items-start gap-2.5">
               <Info className="w-4 h-4 text-blue-700 shrink-0 mt-0.5" />
               <div>
-                <span className="font-bold">Chế độ Bình thường (Công khai):</span> Bạn có thể xuất trực tiếp các bảng tổng kết thi đua đã công bố (mục{' '}
-                <span className="font-semibold">2.2, 6, 7, 10</span>). Để bảo mật thông tin học sinh, các danh sách vi phạm chi tiết theo tên học sinh yêu cầu đăng nhập tài khoản GVCN hoặc Quản trị viên.
+                <span className="font-bold">Chế độ Bình thường (Công khai đối chiếu):</span> Học sinh và giáo viên có thể xuất tất cả các mẫu báo cáo Excel để kiểm tra, đối chiếu số liệu ghi nhận và phản ánh kịp thời nếu có sai sót.
               </div>
             </div>
           )}
@@ -425,11 +404,6 @@ export function ExcelCenterPage() {
                 <option value="activities_summary">9. Bảng thống kê tham gia phong trào, hội thi</option>
                 <option value="school_comprehensive">10. Báo cáo tổng hợp toàn trường</option>
               </select>
-              {isPrivateOnlyExportSelected && (
-                <p className="mt-1.5 text-xs text-amber-700 font-medium">
-                  Mẫu này chứa thông tin chi tiết cá nhân/nội bộ, vui lòng đăng nhập để xuất (hoặc chọn mục 2.2, 6, 7, 10 ở chế độ Bình thường).
-                </p>
-              )}
             </div>
 
             {(isAdmin || isPublic) && (
@@ -724,9 +698,7 @@ export function ExcelCenterPage() {
                     {resolvedLegacyWeeks.filter((w) => weekDataPresenceMap.get(w.id)).length}
                   </span>{' '}
                   sheet tuần có dữ liệu
-                  {isPublic
-                    ? ' · Chế độ Bình thường: chỉ xuất số liệu tổng hợp đã công bố (không kèm họ tên vi phạm cá nhân).'
-                    : !isAdmin
+                  {!isAdmin && !isPublic
                     ? ' · Chế độ GVCN: chỉ xuất chi tiết học sinh thuộc lớp được phân công.'
                     : ''}
                 </div>

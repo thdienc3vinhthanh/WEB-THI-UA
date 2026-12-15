@@ -14,6 +14,7 @@ import {
   LogIn,
   LogOut,
   Menu,
+  RefreshCw,
   School,
   Search,
   Settings,
@@ -24,6 +25,7 @@ import {
 } from 'lucide-react';
 import { NavSection } from '../types';
 import { useApp } from '../contexts/AppContext';
+import { resendCurrentUserVerification } from '../services/firebase';
 import { SchoolLogo } from './SchoolLogo';
 import { LoginModal } from './LoginModal';
 
@@ -66,12 +68,15 @@ export function Layout({ activeNav, onNavigate, children }: LayoutProps) {
     isNormalModeForced,
     setNormalModeForced,
     logout,
+    refreshAuthSession,
+    showToast,
     toast,
   } = useApp();
 
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [loginModalOpen, setLoginModalOpen] = useState(false);
+  const [checkingVerify, setCheckingVerify] = useState(false);
 
   const handleSelectNav = (id: NavSection) => {
     onNavigate(id);
@@ -278,7 +283,65 @@ export function Layout({ activeNav, onNavigate, children }: LayoutProps) {
         )}
 
         {/* Page Content */}
-        <main className="flex-1 p-4 lg:p-6 max-w-[1440px] w-full mx-auto">{children}</main>
+        <main className="flex-1 p-4 lg:p-6 max-w-[1440px] w-full mx-auto">
+          {firebaseUser && !firebaseUser.emailVerified && (
+            <div className="no-print mb-4 p-4 bg-amber-50 border border-amber-200 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-amber-900">
+              <div>
+                <span className="font-bold">Tài khoản {firebaseUser.email} chưa xác minh email.</span>{' '}
+                Vui lòng mở hộp thư và nhấn vào liên kết xác minh để kích hoạt quyền quản trị / giáo viên.
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={checkingVerify}
+                  onClick={async () => {
+                    setCheckingVerify(true);
+                    try {
+                      const ok = await refreshAuthSession();
+                      if (ok) {
+                        showToast('Xác minh email thành công! Quyền truy cập đã được kích hoạt.');
+                      } else {
+                        showToast('Email vẫn chưa được xác minh. Vui lòng nhấn liên kết trong hộp thư trước.', 'info');
+                      }
+                    } finally {
+                      setCheckingVerify(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 bg-blue-700 hover:bg-blue-800 text-white font-semibold rounded-lg"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  Tôi đã xác minh
+                </button>
+                <button
+                  type="button"
+                  disabled={checkingVerify}
+                  onClick={async () => {
+                    setCheckingVerify(true);
+                    try {
+                      await resendCurrentUserVerification();
+                      showToast('Đã gửi lại email xác minh.');
+                    } catch (err) {
+                      showToast(err instanceof Error ? err.message : 'Lỗi gửi lại email xác minh.', 'error');
+                    } finally {
+                      setCheckingVerify(false);
+                    }
+                  }}
+                  className="px-3 py-1.5 bg-white border border-amber-300 hover:bg-amber-100 text-amber-900 font-semibold rounded-lg"
+                >
+                  Gửi lại email
+                </button>
+              </div>
+            </div>
+          )}
+
+          {firebaseUser && firebaseUser.emailVerified && role === 'public' && (
+            <div className="no-print mb-4 p-4 bg-blue-50 border border-blue-200 rounded-xl text-xs text-blue-900">
+              Tài khoản <span className="font-mono font-semibold">{firebaseUser.email}</span> hiện chưa được Admin cấp quyền hoặc đang bị tạm khóa, nên bạn đang xem ở chế độ Bình thường. Vui lòng liên hệ Quản trị viên Đoàn trường để được cấp quyền trong mục 12. Cài đặt hệ thống.
+            </div>
+          )}
+
+          {children}
+        </main>
       </div>
 
       <LoginModal open={loginModalOpen} onClose={() => setLoginModalOpen(false)} />

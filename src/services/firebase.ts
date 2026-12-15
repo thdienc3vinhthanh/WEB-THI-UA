@@ -1,10 +1,13 @@
-import { initializeApp } from 'firebase/app';
+import { getApps, deleteApp, initializeApp } from 'firebase/app';
 import {
+  createUserWithEmailAndPassword,
   getAuth,
   GoogleAuthProvider,
-  signInWithPopup,
+  sendEmailVerification,
   signInWithEmailAndPassword,
+  signInWithPopup,
   signOut,
+  updateProfile,
 } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
@@ -96,3 +99,70 @@ export async function signInWithCredentials(email: string, password: string) {
 export async function signOutUser() {
   return signOut(auth);
 }
+
+/**
+ * Creates a Firebase Auth Email/Password user via an isolated secondary Firebase App
+ * so the currently logged-in Admin session is never interrupted or signed out.
+ */
+export async function createAuthUserViaSecondaryApp(params: {
+  email: string;
+  password: string;
+  displayName: string;
+}): Promise<{ uid: string; email: string; verificationSent: boolean }> {
+  const secondaryName = 'AdminAccountProvisioner';
+  const existingApp = getApps().find((a) => a.name === secondaryName);
+  const secondaryApp = existingApp || initializeApp(firebaseConfig, secondaryName);
+  const secondaryAuth = getAuth(secondaryApp);
+
+  try {
+    const cred = await createUserWithEmailAndPassword(
+      secondaryAuth,
+      params.email.trim().toLowerCase(),
+      params.password
+    );
+    if (params.displayName.trim()) {
+      await updateProfile(cred.user, {
+        displayName: params.displayName.trim().slice(0, 120),
+      });
+    }
+    let verificationSent = false;
+    try {
+      await sendEmailVerification(cred.user);
+      verificationSent = true;
+    } catch (verifyErr) {
+      console.warn('Không thể gửi email xác minh tự động:', verifyErr);
+    }
+    const uid = cred.user.uid;
+    const email = (cred.user.email || params.email).trim().toLowerCase();
+    await signOut(secondaryAuth);
+    return { uid, email, verificationSent };
+  } finally {
+    try {
+      await signOut(secondaryAuth);
+    } catch {
+      // ignore cleanup error
+    }
+    if (!existingApp) {
+      try {
+        await deleteApp(secondaryApp);
+      } catch {
+        // ignore cleanup error
+      }
+    }
+  }
+}
+
+export async function resendCurrentUserVerification(): Promise<void> {
+  if (!auth.currentUser) {
+    throw new Error('Không tìm thấy tài khoản đang đăng nhập.');
+  }
+  await sendEmailVerification(auth.currentUser);
+}
+
+export async function reloadCurrentUserSession(): Promise<boolean> {
+  if (!auth.currentUser) return false;
+  await auth.currentUser.reload();
+  await auth.currentUser.getIdToken(true);
+  return Boolean(auth.currentUser.emailVerified);
+}
+

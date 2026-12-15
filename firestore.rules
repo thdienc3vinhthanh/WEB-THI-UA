@@ -487,23 +487,18 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(activityId);
     }
 
-    // Weekly aggregate results (Public only when published == true; GVCN sees own class or published; Admin sees all)
+    // Weekly aggregate & provisional results (Public read for provisional/published ranking & Excel export; Admin-only write)
     match /weekly_results/{resultId} {
-      allow get: if isValidId(resultId) && (
-        existing().published == true ||
-        isAdmin() ||
-        hasClassAccess(existing().classId)
-      );
-      allow list: if existing().published == true || isAdmin() || hasClassAccess(existing().classId);
+      allow get: if isValidId(resultId);
+      allow list: if true;
       allow create, update: if isAdmin() && isValidId(resultId) && isValidWeeklyResult(incoming());
       allow delete: if isAdmin() && isValidId(resultId);
     }
 
-    // --- Strictly Protected Private Collections (Zero Public Access) ---
-
+    // Emulation & discipline transparency collections (Public read for Normal mode provisional scores & Excel verification; Admin-only write)
     match /students/{studentId} {
-      allow get: if isValidId(studentId) && (isAdmin() || hasClassAccess(existing().classId));
-      allow list: if isAdmin() || hasClassAccess(existing().classId);
+      allow get: if isValidId(studentId);
+      allow list: if true;
       allow create: if isAdmin() && isValidId(studentId) && isValidStudent(incoming());
       allow update: if isAdmin() && isValidId(studentId) && isValidStudent(incoming()) &&
         (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt);
@@ -511,8 +506,8 @@ service cloud.firestore {
     }
 
     match /violations/{violationId} {
-      allow get: if isValidId(violationId) && (isAdmin() || hasClassAccess(existing().classId));
-      allow list: if isAdmin() || hasClassAccess(existing().classId);
+      allow get: if isValidId(violationId);
+      allow list: if true;
       allow create: if isAdmin() && isValidId(violationId) && isValidViolation(incoming());
       allow update: if isAdmin() && isValidId(violationId) && isValidViolation(incoming()) &&
         (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt);
@@ -520,32 +515,34 @@ service cloud.firestore {
     }
 
     match /lesson_records/{recordId} {
-      allow get: if isValidId(recordId) && (isAdmin() || hasClassAccess(existing().classId));
-      allow list: if isAdmin() || hasClassAccess(existing().classId);
+      allow get: if isValidId(recordId);
+      allow list: if true;
       allow create, update: if isAdmin() && isValidId(recordId) && isValidLessonRecord(incoming());
       allow delete: if isAdmin() && isValidId(recordId);
     }
 
     match /cleaning_records/{recordId} {
-      allow get: if isValidId(recordId) && (isAdmin() || hasClassAccess(existing().classId));
-      allow list: if isAdmin() || hasClassAccess(existing().classId);
+      allow get: if isValidId(recordId);
+      allow list: if true;
       allow create, update: if isAdmin() && isValidId(recordId) && isValidCleaningRecord(incoming());
       allow delete: if isAdmin() && isValidId(recordId);
     }
 
     match /activity_participation/{participationId} {
-      allow get: if isValidId(participationId) && (isAdmin() || hasClassAccess(existing().classId));
-      allow list: if isAdmin() || hasClassAccess(existing().classId);
+      allow get: if isValidId(participationId);
+      allow list: if true;
       allow create, update: if isAdmin() && isValidId(participationId) && isValidActivityParticipation(incoming());
       allow delete: if isAdmin() && isValidId(participationId);
     }
 
     match /bonus_records/{bonusId} {
-      allow get: if isValidId(bonusId) && (isAdmin() || hasClassAccess(existing().classId));
-      allow list: if isAdmin() || hasClassAccess(existing().classId);
+      allow get: if isValidId(bonusId);
+      allow list: if true;
       allow create, update: if isAdmin() && isValidId(bonusId) && isValidBonusRecord(incoming());
       allow delete: if isAdmin() && isValidId(bonusId);
     }
+
+    // --- Strictly Protected Private Collections (Zero Public Access) ---
 
     match /teachers/{teacherId} {
       allow get: if isValidId(teacherId) && (isAdmin() || (isVerified() && existing().email == request.auth.token.email));
@@ -555,10 +552,10 @@ service cloud.firestore {
     }
 
     match /users/{userId} {
-      allow get: if isValidId(userId) && (isAdmin() || (isVerified() && request.auth.uid == userId));
-      allow list: if isAdmin();
+      allow get: if isValidId(userId) && (isBootstrapAdmin() || (isVerified() && request.auth.uid == userId));
+      allow list: if isBootstrapAdmin();
       allow create: if isValidId(userId) && isValidUserAccount(incoming()) && (
-        isAdmin() ||
+        isBootstrapAdmin() ||
         (
           isVerified() &&
           request.auth.uid == userId &&
@@ -571,29 +568,39 @@ service cloud.firestore {
           incoming().active == true
         )
       );
-      allow update: if isAdmin() && isValidId(userId) && isValidUserAccount(incoming()) &&
+      allow update: if isBootstrapAdmin() && isValidId(userId) && isValidUserAccount(incoming()) &&
         incoming().uid == existing().uid;
-      allow delete: if isAdmin() && isValidId(userId);
+      allow delete: if isBootstrapAdmin() && isValidId(userId) &&
+        existing().email != 'th_dien.c3vinhthanh@cantho.edu.vn';
     }
 
     match /staff_invites/{inviteId} {
       allow get: if isValidId(inviteId) && (
-        isAdmin() ||
+        isBootstrapAdmin() ||
         (isVerified() && request.auth.token.email != null && inviteId == emailToKey(request.auth.token.email))
       );
-      allow list: if isAdmin();
-      allow create, update: if isAdmin() && isValidId(inviteId) && isValidStaffInvite(incoming());
-      allow delete: if isAdmin() && isValidId(inviteId);
+      allow list: if isBootstrapAdmin();
+      allow create, update: if isBootstrapAdmin() && isValidId(inviteId) && isValidStaffInvite(incoming());
+      allow delete: if isBootstrapAdmin() && isValidId(inviteId);
     }
 
     match /admins/{adminId} {
-      allow get: if isValidId(adminId) && (isAdmin() || (isVerified() && request.auth.uid == adminId));
-      allow list: if isAdmin();
+      allow get: if isValidId(adminId) && (isBootstrapAdmin() || (isVerified() && request.auth.uid == adminId));
+      allow list: if isBootstrapAdmin();
       allow create: if isValidId(adminId) && isValidAdminMarker(incoming()) && (
-        isAdmin() ||
-        (isBootstrapAdmin() && request.auth.uid == adminId && incoming().uid == request.auth.uid)
+        isBootstrapAdmin() ||
+        (
+          isVerified() &&
+          request.auth.uid == adminId &&
+          incoming().uid == request.auth.uid &&
+          incoming().email == request.auth.token.email &&
+          userDocExists() &&
+          userDocData().role == 'admin' &&
+          userDocData().active == true
+        )
       );
-      allow update, delete: if isAdmin() && isValidId(adminId);
+      allow update, delete: if isBootstrapAdmin() && isValidId(adminId) &&
+        existing().email != 'th_dien.c3vinhthanh@cantho.edu.vn';
     }
 
     match /teacher_feedbacks/{feedbackId} {

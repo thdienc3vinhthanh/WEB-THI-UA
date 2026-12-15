@@ -207,42 +207,29 @@ export function DashboardPage({
     }
   };
 
-  // Compute current week results (for admin live, for public/gvcn from published weeklyResults)
+  // Compute current week results (provisional live when in progress, frozen when finalized)
   const currentWeekRanked = useMemo(() => {
     if (!activeWeek) return [];
-    if (effectiveRole === 'admin') {
-      const raw = activeClasses.map((cls) => {
-        const existing = weeklyResults.find(
-          (r) => r.weekId === activeWeek.id && r.classId === cls.id
-        );
-        return computeClassWeeklyResult({
-          cls,
-          week: activeWeek,
-          violations,
-          lessonRecords,
-          cleaningRecords,
-          participations,
-          bonusRecords,
-          theme: activeTheme,
-          existingFrozenResult: existing,
-        });
+    const raw = activeClasses.map((cls) => {
+      const existing = weeklyResults.find(
+        (r) => r.weekId === activeWeek.id && r.classId === cls.id
+      );
+      return computeClassWeeklyResult({
+        cls,
+        week: activeWeek,
+        violations,
+        lessonRecords,
+        cleaningRecords,
+        participations,
+        bonusRecords,
+        theme: activeTheme,
+        existingFrozenResult: existing,
       });
-      const grouped = rankWeeklyResultsByGrade(raw, activeWeek);
-      return [...grouped['10'], ...grouped['11'], ...grouped['12']];
-    }
-
-    // For public or GVCN: show published results for the latest published week or activeWeek if published
-    const pubForActive = weeklyResults.filter((r) => r.weekId === activeWeek.id && r.published);
-    if (pubForActive.length > 0) return pubForActive;
-
-    const latestPubWeek = [...yearWeeks]
-      .sort((a, b) => b.weekNumber - a.weekNumber)
-      .find((w) => w.published);
-    if (!latestPubWeek) return [];
-    return weeklyResults.filter((r) => r.weekId === latestPubWeek.id && r.published);
+    });
+    const grouped = rankWeeklyResultsByGrade(raw, activeWeek);
+    return [...grouped['10'], ...grouped['11'], ...grouped['12']];
   }, [
     activeWeek,
-    effectiveRole,
     activeClasses,
     weeklyResults,
     violations,
@@ -251,7 +238,6 @@ export function DashboardPage({
     participations,
     bonusRecords,
     activeTheme,
-    yearWeeks,
   ]);
 
   const classesBelowThreshold = useMemo(() => {
@@ -346,9 +332,7 @@ export function DashboardPage({
     const sortedWeeks = [...yearWeeks].sort((a, b) => a.weekNumber - b.weekNumber);
     return sortedWeeks
       .map((w) => {
-        const res = weeklyResults.filter(
-          (r) => r.weekId === w.id && (effectiveRole === 'admin' || r.published)
-        );
+        const res = weeklyResults.filter((r) => r.weekId === w.id);
         if (res.length === 0) return null;
         const avg = Number(
           (res.reduce((acc, r) => acc + r.totalScore, 0) / res.length).toFixed(1)
@@ -356,7 +340,7 @@ export function DashboardPage({
         return { name: `T${w.weekNumber}`, avg };
       })
       .filter((x): x is { name: string; avg: number } => Boolean(x));
-  }, [yearWeeks, weeklyResults, effectiveRole]);
+  }, [yearWeeks, weeklyResults]);
 
   return (
     <div className="space-y-6">
@@ -515,13 +499,13 @@ export function DashboardPage({
         ) : (
           <div className="bg-white border border-slate-200 rounded-xl p-4">
             <div className="flex items-center justify-between text-xs text-slate-500 mb-1">
-              <span>Kết quả công bố</span>
+              <span>{activeWeek?.published ? 'Kết quả công bố' : 'Bảng điểm tạm thời'}</span>
               <CheckCircle2 className="w-4 h-4 text-emerald-600" />
             </div>
             <div className="text-2xl font-bold text-emerald-700 tabular-nums">
               {currentWeekRanked.length}
             </div>
-            <div className="text-xs text-slate-500 mt-1">Lớp đã có bảng điểm</div>
+            <div className="text-xs text-slate-500 mt-1">Lớp đang xếp hạng</div>
           </div>
         )}
       </div>

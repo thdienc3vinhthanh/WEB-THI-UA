@@ -1,6 +1,10 @@
 import React, { useState } from 'react';
-import { Eye, EyeOff, Lock, LogIn, Mail, ShieldCheck, X } from 'lucide-react';
-import { signInWithCredentials, signInWithGoogle } from '../services/firebase';
+import { Eye, EyeOff, Lock, LogIn, Mail, RefreshCw, ShieldCheck, X } from 'lucide-react';
+import {
+  resendCurrentUserVerification,
+  signInWithCredentials,
+  signInWithGoogle,
+} from '../services/firebase';
 import { useApp } from '../contexts/AppContext';
 
 interface LoginModalProps {
@@ -9,17 +13,21 @@ interface LoginModalProps {
 }
 
 export function LoginModal({ open, onClose }: LoginModalProps) {
-  const { showToast, setNormalModeForced } = useApp();
+  const { showToast, setNormalModeForced, refreshAuthSession } = useApp();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [needsVerification, setNeedsVerification] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [infoMsg, setInfoMsg] = useState('');
 
   if (!open) return null;
 
   const handleGoogleLogin = async () => {
     setErrorMsg('');
+    setInfoMsg('');
+    setNeedsVerification(false);
     setLoading(true);
     try {
       await signInWithGoogle();
@@ -45,9 +53,18 @@ export function LoginModal({ open, onClose }: LoginModalProps) {
       return;
     }
     setErrorMsg('');
+    setInfoMsg('');
+    setNeedsVerification(false);
     setLoading(true);
     try {
-      await signInWithCredentials(email, password);
+      const cred = await signInWithCredentials(email, password);
+      if (!cred.user.emailVerified) {
+        setNeedsVerification(true);
+        setInfoMsg(
+          `Tài khoản ${cred.user.email} chưa xác minh email. Vui lòng mở hộp thư để nhấn liên kết xác minh, sau đó nhấn "Tôi đã xác minh".`
+        );
+        return;
+      }
       setNormalModeForced(false);
       showToast('Đăng nhập thành công.', 'success');
       onClose();
@@ -57,11 +74,50 @@ export function LoginModal({ open, onClose }: LoginModalProps) {
         setErrorMsg(
           'Phương thức đăng nhập Email/Mật khẩu chưa được bật trong Firebase Console. Vui lòng dùng nút Đăng nhập bằng Google hoặc bật Email/Password trong Firebase Authentication.'
         );
-      } else if (msg.includes('invalid-credential') || msg.includes('wrong-password')) {
+      } else if (
+        msg.includes('invalid-credential') ||
+        msg.includes('wrong-password') ||
+        msg.includes('user-not-found')
+      ) {
         setErrorMsg('Email hoặc mật khẩu không chính xác.');
+      } else if (msg.includes('too-many-requests')) {
+        setErrorMsg('Bạn đã thử đăng nhập quá nhiều lần. Vui lòng đợi ít phút rồi thử lại.');
       } else {
         setErrorMsg(`Đăng nhập thất bại: ${msg}`);
       }
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleResendVerification = async () => {
+    setErrorMsg('');
+    setLoading(true);
+    try {
+      await resendCurrentUserVerification();
+      setInfoMsg('Đã gửi lại email xác minh. Vui lòng kiểm tra hộp thư (kể cả mục Spam).');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Không thể gửi lại email xác minh.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleCheckVerified = async () => {
+    setErrorMsg('');
+    setLoading(true);
+    try {
+      const verified = await refreshAuthSession();
+      if (verified) {
+        setNeedsVerification(false);
+        setNormalModeForced(false);
+        showToast('Xác minh email thành công! Đã kích hoạt quyền truy cập.', 'success');
+        onClose();
+      } else {
+        setInfoMsg('Hệ thống chưa ghi nhận email đã được xác minh. Vui lòng nhấn liên kết trong email trước.');
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Không thể kiểm tra trạng thái xác minh.');
     } finally {
       setLoading(false);
     }
@@ -149,6 +205,33 @@ export function LoginModal({ open, onClose }: LoginModalProps) {
               </div>
             </div>
 
+            {infoMsg && (
+              <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-900 space-y-2 leading-relaxed">
+                <div>{infoMsg}</div>
+                {needsVerification && (
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    <button
+                      type="button"
+                      disabled={loading}
+                      onClick={handleCheckVerified}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-blue-700 hover:bg-blue-800 text-white font-semibold rounded-md"
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                      Tôi đã xác minh
+                    </button>
+                    <button
+                      type="button"
+                      disabled={loading}
+                      onClick={handleResendVerification}
+                      className="px-2.5 py-1.5 bg-white border border-amber-300 hover:bg-amber-100 text-amber-900 font-semibold rounded-md"
+                    >
+                      Gửi lại email xác minh
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
             {errorMsg && (
               <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700 leading-relaxed">
                 {errorMsg}
@@ -168,3 +251,4 @@ export function LoginModal({ open, onClose }: LoginModalProps) {
     </div>
   );
 }
+

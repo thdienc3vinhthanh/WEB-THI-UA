@@ -59,37 +59,32 @@ export function WeeklySummaryPage() {
     [weeklyThemes, selectedWeek]
   );
 
+  const isProvisional = Boolean(
+    selectedWeek && selectedWeek.status !== 'finalized' && !selectedWeek.published
+  );
+
   const groupedResults = useMemo(() => {
     if (!selectedWeek) return { '10': [], '11': [], '12': [] } as Record<GradeLevel, WeeklyResult[]>;
 
-    if (effectiveRole === 'admin') {
-      const raw = classes.map((cls) => {
-        const existing = weeklyResults.find(
-          (r) => r.weekId === selectedWeek.id && r.classId === cls.id
-        );
-        return computeClassWeeklyResult({
-          cls,
-          week: selectedWeek,
-          violations,
-          lessonRecords,
-          cleaningRecords,
-          participations,
-          bonusRecords,
-          theme: activeTheme,
-          existingFrozenResult: existing,
-        });
+    const raw = classes.map((cls) => {
+      const existing = weeklyResults.find(
+        (r) => r.weekId === selectedWeek.id && r.classId === cls.id
+      );
+      return computeClassWeeklyResult({
+        cls,
+        week: selectedWeek,
+        violations,
+        lessonRecords,
+        cleaningRecords,
+        participations,
+        bonusRecords,
+        theme: activeTheme,
+        existingFrozenResult: existing,
       });
-      return rankWeeklyResultsByGrade(raw, selectedWeek);
-    }
-
-    // For Public or GVCN: display published weeklyResults stored in Firestore
-    const existingForWeek = weeklyResults.filter(
-      (r) => r.weekId === selectedWeek.id && (r.published || assignedClassIds.includes(r.classId))
-    );
-    return rankWeeklyResultsByGrade(existingForWeek, selectedWeek);
+    });
+    return rankWeeklyResultsByGrade(raw, selectedWeek);
   }, [
     selectedWeek,
-    effectiveRole,
     classes,
     weeklyResults,
     violations,
@@ -98,7 +93,6 @@ export function WeeklySummaryPage() {
     participations,
     bonusRecords,
     activeTheme,
-    assignedClassIds,
   ]);
 
   const activeDays = selectedWeek?.activeDays || [];
@@ -242,8 +236,8 @@ export function WeeklySummaryPage() {
                       : 'Đang thực hiện'}
                   </span>
                   <span>·</span>
-                  <span className={selectedWeek.published ? 'text-emerald-700' : 'text-slate-500'}>
-                    {selectedWeek.published ? 'Đã công bố công khai' : 'Chưa công bố'}
+                  <span className={selectedWeek.published ? 'text-emerald-700' : 'text-amber-700'}>
+                    {selectedWeek.published ? 'Đã công bố chính thức' : 'Bảng điểm tạm thời'}
                   </span>
                 </>
               )}
@@ -395,7 +389,7 @@ export function WeeklySummaryPage() {
               <div className="flex items-start justify-between gap-3">
                 <div>
                   <div className="text-xs font-bold text-emerald-700 tracking-wide">
-                    NHẤT KHỐI {grade}
+                    NHẤT KHỐI {grade}{isProvisional ? ' (TẠM THỜI)' : ''}
                   </div>
                   <div
                     className={`font-extrabold text-slate-900 mt-1 ${
@@ -476,7 +470,7 @@ export function WeeklySummaryPage() {
           <div key={grade} className="bg-white border border-slate-200 rounded-xl overflow-hidden print-break-inside-avoid">
             <div className="px-4 py-3 bg-blue-50 border-b border-blue-100 flex items-center justify-between">
               <h3 className={`font-bold text-blue-900 ${presentationMode ? 'text-lg' : 'text-sm'}`}>
-                BẢNG XẾP HẠNG THI ĐUA KHỐI {grade} ({rows.length} lớp)
+                BẢNG XẾP HẠNG THI ĐUA KHỐI {grade}{isProvisional ? ' TẠM THỜI' : ''} ({rows.length} lớp)
               </h3>
               <span className="text-xs text-blue-700">Nhấn vào tên lớp để xem chi tiết điểm</span>
             </div>

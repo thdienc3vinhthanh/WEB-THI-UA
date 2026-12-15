@@ -44,7 +44,13 @@ import {
   WeeklyTheme,
 } from '../types';
 import { emailToKey, getNowISO, makeSafeId } from '../utils/vietnamese';
-import { auth, db, handleFirestoreError, OperationType } from './firebase';
+import {
+  auth,
+  createAuthUserViaSecondaryApp,
+  db,
+  handleFirestoreError,
+  OperationType,
+} from './firebase';
 
 function stripUndefined<T extends Record<string, unknown>>(obj: T): Record<string, unknown> {
   const out: Record<string, unknown> = {};
@@ -588,7 +594,27 @@ export async function resolveOrCreateUserAccount(): Promise<UserAccount | null> 
     const userDocRef = doc(db, 'users', user.uid);
     const userSnap = await getDoc(userDocRef);
     if (userSnap.exists()) {
-      return { id: userSnap.id, ...(userSnap.data() as Omit<UserAccount, 'id'>) };
+      const existingAccount = {
+        id: userSnap.id,
+        ...(userSnap.data() as Omit<UserAccount, 'id'>),
+      };
+      // Ensure admin marker exists for active admins (needed if promoted via invite/admin panel)
+      if (existingAccount.role === 'admin' && existingAccount.active) {
+        try {
+          const adminSnap = await getDoc(doc(db, 'admins', user.uid));
+          if (!adminSnap.exists()) {
+            await setDoc(doc(db, 'admins', user.uid), {
+              uid: user.uid,
+              email: user.email.slice(0, 160),
+              displayName: (existingAccount.displayName || user.displayName || 'Quản trị viên').slice(0, 120),
+              createdAt: getNowISO(),
+            });
+          }
+        } catch {
+          // Non-fatal if marker check fails
+        }
+      }
+      return existingAccount;
     }
 
     // Check if bootstrap admin
@@ -597,6 +623,24 @@ export async function resolveOrCreateUserAccount(): Promise<UserAccount | null> 
         uid: user.uid,
         email: user.email,
         displayName: user.displayName || 'Admin Đoàn trường',
+        role: 'admin',
+        assignedClassIds: [],
+        active: true,
+        createdAt: getNowISO(),
+        updatedAt: getNowISO(),
+      };
+      await setDoc(userDocRef, account);
+      return { id: user.uid, ...account };
+    }
+
+    // Check if admins/{uid} marker already exists
+    const adminSnap = await getDoc(doc(db, 'admins', user.uid));
+    if (adminSnap.exists()) {
+      const marker = adminSnap.data() as { displayName?: string };
+      const account: Omit<UserAccount, 'id'> = {
+        uid: user.uid,
+        email: user.email,
+        displayName: (user.displayName || marker.displayName || 'Quản trị viên').slice(0, 120),
         role: 'admin',
         assignedClassIds: [],
         active: true,
@@ -616,7 +660,7 @@ export async function resolveOrCreateUserAccount(): Promise<UserAccount | null> 
         const account: Omit<UserAccount, 'id'> = {
           uid: user.uid,
           email: user.email,
-          displayName: user.displayName || invite.displayName,
+          displayName: (user.displayName || invite.displayName || user.email).slice(0, 120),
           role: invite.role,
           assignedClassIds: invite.assignedClassIds || [],
           active: true,
@@ -624,6 +668,18 @@ export async function resolveOrCreateUserAccount(): Promise<UserAccount | null> 
           updatedAt: getNowISO(),
         };
         await setDoc(userDocRef, account);
+        if (invite.role === 'admin') {
+          try {
+            await setDoc(doc(db, 'admins', user.uid), {
+              uid: user.uid,
+              email: user.email.slice(0, 160),
+              displayName: account.displayName,
+              createdAt: getNowISO(),
+            });
+          } catch {
+            // Non-fatal; users/{uid} with role='admin' already grants full admin access
+          }
+        }
         return { id: user.uid, ...account };
       }
     }
@@ -632,6 +688,273 @@ export async function resolveOrCreateUserAccount(): Promise<UserAccount | null> 
   } catch (error) {
     console.warn('resolveOrCreateUserAccount error:', error);
     return null;
+  }
+}
+
+export async function saveStaffInviteWithUserSync(params: {
+  invite: StaffInvite;
+  isNew: boolean;
+  existingUsers: UserAccount[];
+}): Promise<number> {
+  const { invite, isNew, existingUsers } = params;
+  const key = makeSafeId(invite.id || emailToKey(invite.email));
+  const cleanEmail = invite.email.trim().toLowerCase().slice(0, 160);
+  const cleanName = invite.displayName.trim().slice(0, 120);
+  const cleanClasses = invite.role === 'gvcn' ? (invite.assignedClassIds || []).slice(0, 35) : [];
+  const now = getNowISO();
+
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'staff_invites', key), {
+    email: cleanEmail,
+    displayName: cleanName,
+    role: invite.role,
+    assignedClassIds: cleanClasses,
+    active: invite.active,
+    updatedAt: now,
+  });
+
+  let syncedUsersCount = 0;
+  const matchingUsers = existingUsers.filter(
+    (u) => u.email.trim().toLowerCase() === cleanEmail && u.email.trim().toLowerCase() !== BOOTSTRAP_ADMIN_EMAIL
+  );
+  for (const matched of matchingUsers) {
+    batch.set(doc(db, 'users', makeSafeId(matched.uid)), {
+      uid: matched.uid,
+      email: matched.email,
+      displayName: cleanName,
+      role: invite.role,
+      assignedClassIds: cleanClasses,
+      active: invite.active,
+      createdAt: matched.createdAt || now,
+      updatedAt: now,
+    });
+    const adminRef = doc(db, 'admins', makeSafeId(matched.uid));
+    if (invite.role === 'admin' && invite.active) {
+      batch.set(adminRef, {
+        uid: matched.uid,
+        email: matched.email.slice(0, 160),
+        displayName: cleanName,
+        createdAt: matched.createdAt || now,
+      });
+    } else {
+      batch.delete(adminRef);
+    }
+    syncedUsersCount += 1;
+  }
+
+  try {
+    await batch.commit();
+    await recordAuditLog({
+      action: isNew ? 'create' : 'update',
+      collectionName: 'staff_invites',
+      documentId: key,
+      summary: `${isNew ? 'Cấp quyền' : 'Cập nhật quyền'} ${invite.role.toUpperCase()} cho ${cleanEmail}${syncedUsersCount > 0 ? ' (đã đồng bộ tài khoản đang hoạt động)' : ''}`,
+    });
+    return syncedUsersCount;
+  } catch (error) {
+    handleFirestoreError(error, isNew ? OperationType.CREATE : OperationType.UPDATE, `staff_invites/${key}`);
+  }
+}
+
+export async function provisionUserAccountWithCredentials(params: {
+  email: string;
+  password: string;
+  displayName: string;
+  role: 'admin' | 'gvcn';
+  assignedClassIds: string[];
+}): Promise<{ uid: string; email: string; verificationSent: boolean }> {
+  const cleanEmail = params.email.trim().toLowerCase().slice(0, 160);
+  const cleanName = params.displayName.trim().slice(0, 120);
+  const cleanClasses = params.role === 'gvcn' ? params.assignedClassIds.slice(0, 35) : [];
+
+  const created = await createAuthUserViaSecondaryApp({
+    email: cleanEmail,
+    password: params.password,
+    displayName: cleanName,
+  });
+
+  const now = getNowISO();
+  const safeUid = makeSafeId(created.uid);
+  const inviteKey = makeSafeId(emailToKey(cleanEmail));
+  const batch = writeBatch(db);
+
+  batch.set(doc(db, 'staff_invites', inviteKey), {
+    email: cleanEmail,
+    displayName: cleanName,
+    role: params.role,
+    assignedClassIds: cleanClasses,
+    active: true,
+    updatedAt: now,
+  });
+
+  batch.set(doc(db, 'users', safeUid), {
+    uid: safeUid,
+    email: cleanEmail,
+    displayName: cleanName,
+    role: params.role,
+    assignedClassIds: cleanClasses,
+    active: true,
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  if (params.role === 'admin') {
+    batch.set(doc(db, 'admins', safeUid), {
+      uid: safeUid,
+      email: cleanEmail,
+      displayName: cleanName,
+      createdAt: now,
+    });
+  }
+
+  try {
+    await batch.commit();
+    await recordAuditLog({
+      action: 'create',
+      collectionName: 'users',
+      documentId: safeUid,
+      summary: `Tạo tài khoản đăng nhập ${params.role.toUpperCase()} cho ${cleanEmail}`,
+    });
+    return created;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `users/${safeUid}`);
+  }
+}
+
+export async function updateUserAccountAndAdminMarker(params: {
+  user: UserAccount;
+  updates: {
+    displayName: string;
+    role: 'admin' | 'gvcn';
+    assignedClassIds: string[];
+    active: boolean;
+  };
+  staffInvites: StaffInvite[];
+  summary: string;
+}): Promise<void> {
+  const { user, updates, staffInvites, summary } = params;
+  if (user.email.trim().toLowerCase() === BOOTSTRAP_ADMIN_EMAIL) {
+    throw new Error('Không thể thay đổi vai trò hoặc khóa tài khoản Admin gốc.');
+  }
+  const now = getNowISO();
+  const safeUid = makeSafeId(user.uid);
+  const cleanName = updates.displayName.trim().slice(0, 120) || user.displayName;
+  const cleanClasses = updates.role === 'gvcn' ? updates.assignedClassIds.slice(0, 35) : [];
+
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'users', safeUid), {
+    uid: user.uid,
+    email: user.email,
+    displayName: cleanName,
+    role: updates.role,
+    assignedClassIds: cleanClasses,
+    active: updates.active,
+    createdAt: user.createdAt || now,
+    updatedAt: now,
+  });
+
+  const adminRef = doc(db, 'admins', safeUid);
+  if (updates.role === 'admin' && updates.active) {
+    batch.set(adminRef, {
+      uid: user.uid,
+      email: user.email.slice(0, 160),
+      displayName: cleanName,
+      createdAt: user.createdAt || now,
+    });
+  } else {
+    batch.delete(adminRef);
+  }
+
+  const inviteKey = makeSafeId(emailToKey(user.email));
+  const matchedInvite = staffInvites.find(
+    (inv) => inv.id === inviteKey || inv.email.trim().toLowerCase() === user.email.trim().toLowerCase()
+  );
+  if (matchedInvite) {
+    batch.set(doc(db, 'staff_invites', makeSafeId(matchedInvite.id)), {
+      email: matchedInvite.email,
+      displayName: cleanName,
+      role: updates.role,
+      assignedClassIds: cleanClasses,
+      active: updates.active,
+      updatedAt: now,
+    });
+  }
+
+  try {
+    await batch.commit();
+    await recordAuditLog({
+      action: 'update',
+      collectionName: 'users',
+      documentId: safeUid,
+      summary,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `users/${safeUid}`);
+  }
+}
+
+export async function deleteUserAccountAndAdminMarker(params: {
+  user: UserAccount;
+  staffInvites: StaffInvite[];
+}): Promise<void> {
+  const { user, staffInvites } = params;
+  if (user.email.trim().toLowerCase() === BOOTSTRAP_ADMIN_EMAIL) {
+    throw new Error('Không thể xóa tài khoản Admin gốc.');
+  }
+  const safeUid = makeSafeId(user.uid);
+  const batch = writeBatch(db);
+  batch.delete(doc(db, 'users', safeUid));
+  batch.delete(doc(db, 'admins', safeUid));
+
+  const inviteKey = makeSafeId(emailToKey(user.email));
+  const matchedInvite = staffInvites.find(
+    (inv) => inv.id === inviteKey || inv.email.trim().toLowerCase() === user.email.trim().toLowerCase()
+  );
+  if (matchedInvite) {
+    batch.delete(doc(db, 'staff_invites', makeSafeId(matchedInvite.id)));
+  }
+
+  try {
+    await batch.commit();
+    await recordAuditLog({
+      action: 'delete',
+      collectionName: 'users',
+      documentId: safeUid,
+      summary: `[Xóa phân quyền] ${user.displayName} (${user.email})`,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `users/${safeUid}`);
+  }
+}
+
+export async function deleteStaffInviteAndCleanup(params: {
+  invite: StaffInvite;
+  existingUsers: UserAccount[];
+}): Promise<void> {
+  const { invite, existingUsers } = params;
+  const batch = writeBatch(db);
+  batch.delete(doc(db, 'staff_invites', makeSafeId(invite.id)));
+
+  const cleanEmail = invite.email.trim().toLowerCase();
+  const matchedUsers = existingUsers.filter(
+    (u) => u.email.trim().toLowerCase() === cleanEmail && u.email.trim().toLowerCase() !== BOOTSTRAP_ADMIN_EMAIL
+  );
+  for (const matched of matchedUsers) {
+    const safeUid = makeSafeId(matched.uid);
+    batch.delete(doc(db, 'users', safeUid));
+    batch.delete(doc(db, 'admins', safeUid));
+  }
+
+  try {
+    await batch.commit();
+    await recordAuditLog({
+      action: 'delete',
+      collectionName: 'staff_invites',
+      documentId: makeSafeId(invite.id),
+      summary: `[Xóa phân quyền] ${invite.displayName} (${invite.email})`,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `staff_invites/${invite.id}`);
   }
 }
 
@@ -650,14 +973,15 @@ export async function fetchCollectionList<T extends { id: string }>(
 }
 
 export async function exportFullDatabaseBackup(): Promise<Record<string, unknown[]>> {
+  const isOwner =
+    (auth.currentUser?.email || '').trim().toLowerCase() === BOOTSTRAP_ADMIN_EMAIL.toLowerCase();
   const collectionsToBackup = [
     'settings',
     'school_years',
     'classes',
     'students',
     'teachers',
-    'users',
-    'staff_invites',
+    ...(isOwner ? ['users', 'staff_invites'] : []),
     'weeks',
     'violation_types',
     'violations',
@@ -686,13 +1010,15 @@ export async function exportFullDatabaseBackup(): Promise<Record<string, unknown
 }
 
 export async function restoreDatabaseFromBackup(backup: Record<string, unknown[]>): Promise<number> {
+  const isOwner =
+    (auth.currentUser?.email || '').trim().toLowerCase() === BOOTSTRAP_ADMIN_EMAIL.toLowerCase();
   const allowedCollections = new Set([
     'settings',
     'school_years',
     'classes',
     'students',
     'teachers',
-    'staff_invites',
+    ...(isOwner ? ['staff_invites'] : []),
     'weeks',
     'violation_types',
     'violations',

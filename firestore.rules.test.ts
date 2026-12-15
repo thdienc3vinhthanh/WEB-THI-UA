@@ -12,11 +12,11 @@ export interface DirtyDozenCase {
 }
 
 export const DIRTY_DOZEN_CASES: DirtyDozenCase[] = [
-  { id: 1, name: 'Unauthenticated student read', collection: 'students', operation: 'list', actor: 'anonymous', expected: 'PERMISSION_DENIED' },
-  { id: 2, name: 'Unauthenticated violation read', collection: 'violations', operation: 'list', actor: 'anonymous', expected: 'PERMISSION_DENIED' },
-  { id: 3, name: 'Unauthenticated unpublished weekly_results', collection: 'weekly_results', operation: 'get', actor: 'anonymous', expected: 'PERMISSION_DENIED' },
-  { id: 4, name: 'Cross-class GVCN violation query', collection: 'violations', operation: 'list', actor: 'gvcn_10A1', expected: 'PERMISSION_DENIED' },
-  { id: 5, name: 'Cross-class GVCN student read', collection: 'students', operation: 'get', actor: 'gvcn_10A1', expected: 'PERMISSION_DENIED' },
+  { id: 1, name: 'Unauthenticated users list', collection: 'users', operation: 'list', actor: 'anonymous', expected: 'PERMISSION_DENIED' },
+  { id: 2, name: 'Unauthenticated staff_invites read', collection: 'staff_invites', operation: 'list', actor: 'anonymous', expected: 'PERMISSION_DENIED' },
+  { id: 3, name: 'Unauthenticated teachers read', collection: 'teachers', operation: 'get', actor: 'anonymous', expected: 'PERMISSION_DENIED' },
+  { id: 4, name: 'Unauthenticated violation write', collection: 'violations', operation: 'create', actor: 'anonymous', expected: 'PERMISSION_DENIED' },
+  { id: 5, name: 'Cross-class GVCN feedback spoof', collection: 'teacher_feedbacks', operation: 'create', actor: 'gvcn_10A1', expected: 'PERMISSION_DENIED' },
   { id: 6, name: 'GVCN write violation denied', collection: 'violations', operation: 'create', actor: 'gvcn_10A1', expected: 'PERMISSION_DENIED' },
   { id: 7, name: 'Self-role escalation on users', collection: 'users', operation: 'create', actor: 'gvcn_10A1', expected: 'PERMISSION_DENIED' },
   { id: 8, name: 'Unverified email admin spoof', collection: 'settings', operation: 'update', actor: 'unverified_email', expected: 'PERMISSION_DENIED' },
