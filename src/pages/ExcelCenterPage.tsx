@@ -10,6 +10,11 @@ import {
   exportViolationsExcel,
   exportWeeklySummaryExcel,
 } from '../services/excelExport';
+import {
+  buildEmptyLegacyTemplateWorkbook,
+  exportLegacyWeeklyViolationsExcel,
+  weekHasExportableData,
+} from '../services/legacyExcelExport';
 import { computeClassWeeklyResult, rankWeeklyResultsByGrade } from '../services/scoring';
 import { GradeLevel } from '../types';
 import { formatDateDDMMYYYY, getTodayISO_VN } from '../utils/vietnamese';
@@ -17,6 +22,7 @@ import { formatDateDDMMYYYY, getTodayISO_VN } from '../utils/vietnamese';
 type ExportType =
   | 'daily_violations'
   | 'weekly_violations'
+  | 'weekly_violations_legacy'
   | 'monthly_violations'
   | 'class_violations'
   | 'student_violations'
@@ -25,6 +31,8 @@ type ExportType =
   | 'cleaning_summary'
   | 'activities_summary'
   | 'school_comprehensive';
+
+type LegacyWeekSelectMode = 'single' | 'multi' | 'range' | 'all';
 
 export function ExcelCenterPage() {
   const {
@@ -59,16 +67,15 @@ export function ExcelCenterPage() {
   const [expWeekId, setExpWeekId] = useState(settings.activeWeekId || weeks[0]?.id || 'week_15');
   const [expMonth, setExpMonth] = useState(getTodayISO_VN().slice(0, 7));
   const [expStudentId, setExpStudentId] = useState('');
+  const [legacyWeekMode, setLegacyWeekMode] = useState<LegacyWeekSelectMode>('single');
+  const [legacyMultiWeekIds, setLegacyMultiWeekIds] = useState<string[]>(() =>
+    settings.activeWeekId ? [settings.activeWeekId] : weeks[0]?.id ? [weeks[0].id] : []
+  );
+  const [legacyRangeFrom, setLegacyRangeFrom] = useState<number>(() => weeks[0]?.weekNumber || 1);
+  const [legacyRangeTo, setLegacyRangeTo] = useState<number>(
+    () => weeks[weeks.length - 1]?.weekNumber || 15
+  );
   const [exporting, setExporting] = useState(false);
-
-  if (effectiveRole === 'public') {
-    return (
-      <AccessGate
-        title="Xuất & Nhập Excel yêu cầu đăng nhập"
-        description="Vui lòng đăng nhập bằng tài khoản Quản trị viên hoặc Giáo viên chủ nhiệm để xuất báo cáo Excel hoặc nhập dữ liệu lịch sử."
-      />
-    );
-  }
 
   const allowedClasses = useMemo(
     () => (isAdmin ? classes : classes.filter((c) => assignedClassIds.includes(c.id))),
@@ -83,6 +90,64 @@ export function ExcelCenterPage() {
   }, [isAdmin, allowedClasses, scopeMode, classes, selectedGrade, selectedClassIds]);
 
   const targetClassIdSet = useMemo(() => new Set(targetClasses.map((c) => c.id)), [targetClasses]);
+
+  const sortedWeeksAsc = useMemo(
+    () => [...weeks].sort((a, b) => a.weekNumber - b.weekNumber),
+    [weeks]
+  );
+
+  const weekDataPresenceMap = useMemo(() => {
+    const m = new Map<string, boolean>();
+    for (const w of sortedWeeksAsc) {
+      m.set(
+        w.id,
+        weekHasExportableData({
+          week: w,
+          weeklyResults,
+          violations,
+          lessonRecords,
+          cleaningRecords,
+          bonusRecords,
+          participations,
+        })
+      );
+    }
+    return m;
+  }, [sortedWeeksAsc, weeklyResults, violations, lessonRecords, cleaningRecords, bonusRecords, participations]);
+
+  const resolvedLegacyWeeks = useMemo(() => {
+    if (legacyWeekMode === 'single') {
+      const w = weeks.find((x) => x.id === expWeekId) || sortedWeeksAsc[0];
+      return w ? [w] : [];
+    }
+    if (legacyWeekMode === 'multi') {
+      return sortedWeeksAsc.filter((w) => legacyMultiWeekIds.includes(w.id));
+    }
+    if (legacyWeekMode === 'range') {
+      const minW = Math.min(legacyRangeFrom, legacyRangeTo);
+      const maxW = Math.max(legacyRangeFrom, legacyRangeTo);
+      return sortedWeeksAsc.filter((w) => w.weekNumber >= minW && w.weekNumber <= maxW);
+    }
+    return sortedWeeksAsc.filter((w) => weekDataPresenceMap.get(w.id));
+  }, [
+    legacyWeekMode,
+    weeks,
+    expWeekId,
+    sortedWeeksAsc,
+    legacyMultiWeekIds,
+    legacyRangeFrom,
+    legacyRangeTo,
+    weekDataPresenceMap,
+  ]);
+
+  if (effectiveRole === 'public') {
+    return (
+      <AccessGate
+        title="Xuất & Nhập Excel yêu cầu đăng nhập"
+        description="Vui lòng đăng nhập bằng tài khoản Quản trị viên hoặc Giáo viên chủ nhiệm để xuất báo cáo Excel hoặc nhập dữ liệu lịch sử."
+      />
+    );
+  }
 
   const handleRunExport = async () => {
     setExporting(true);
@@ -114,6 +179,31 @@ export function ExcelCenterPage() {
           weeks,
           fileName: `Vi_pham_${selectedWeek?.name.replace(/\s+/g, '_') || expWeekId}.xlsx`,
         });
+      } else if (exportType === 'weekly_violations_legacy') {
+        if (resolvedLegacyWeeks.length === 0) {
+          throw new Error('Vui lòng chọn ít nhất một tuần có dữ liệu để xuất Mẫu cũ.');
+        }
+        const res = await exportLegacyWeeklyViolationsExcel({
+          settings,
+          selectedWeeks: resolvedLegacyWeeks,
+          classes,
+          students,
+          violations,
+          lessonRecords,
+          cleaningRecords,
+          bonusRecords,
+          participations,
+          weeklyResults,
+          weeklyThemes,
+          allowedClassIds: targetClassIdSet,
+          isAdmin,
+        });
+        const skippedMsg =
+          res.skippedWeekNumbers.length > 0
+            ? ` (Bỏ qua tuần không có dữ liệu: ${res.skippedWeekNumbers.join(', ')})`
+            : '';
+        showToast(`Đã xuất ${res.exportedWeekNumbers.length} tuần: ${res.fileName}${skippedMsg}`);
+        return;
       } else if (exportType === 'monthly_violations') {
         const list = scopedViolations.filter((v) => v.date.startsWith(expMonth));
         await exportViolationsExcel({
@@ -274,7 +364,8 @@ export function ExcelCenterPage() {
                 className="w-full px-3 py-2.5 text-sm border border-slate-300 rounded-lg bg-white font-semibold"
               >
                 <option value="daily_violations">1. Danh sách học sinh vi phạm hằng ngày</option>
-                <option value="weekly_violations">2. Danh sách vi phạm theo tuần</option>
+                <option value="weekly_violations">2. Danh sách vi phạm theo tuần (Mẫu mới)</option>
+                <option value="weekly_violations_legacy">2.2 Danh sách vi phạm theo tuần (Mẫu cũ)</option>
                 <option value="monthly_violations">3. Danh sách vi phạm theo tháng</option>
                 <option value="class_violations">4. Danh sách vi phạm riêng của từng lớp</option>
                 <option value="student_violations">5. Danh sách vi phạm của từng học sinh</option>
@@ -397,6 +488,190 @@ export function ExcelCenterPage() {
                   onChange={(e) => setExpMonth(e.target.value)}
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
                 />
+              </div>
+            )}
+
+            {exportType === 'weekly_violations_legacy' && (
+              <div className="sm:col-span-2 space-y-3 bg-slate-50 border border-slate-200 rounded-xl p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-bold text-slate-800">
+                      Cấu hình xuất Mẫu cũ (3. Danh sách vi phạm theo tuần)
+                    </div>
+                    <div className="text-xs text-slate-500 mt-0.5">
+                      Tuần 04 trở đi theo mẫu chuẩn TUẦN 14 (6 nhóm ngày Thứ 6 – Thứ 5, cột CN–CT). Tuần 01–03 tự giữ bố cục lịch sử tương ứng; tuần không có dữ liệu sẽ được bỏ qua.
+                    </div>
+                  </div>
+                  {isAdmin && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const wb = buildEmptyLegacyTemplateWorkbook(settings);
+                        const buffer = await wb.xlsx.writeBuffer();
+                        const blob = new Blob([buffer], {
+                          type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                        });
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement('a');
+                        a.href = url;
+                        a.download = 'Khung_mau_vi_pham_tuan_Mau_cu.xlsx';
+                        document.body.appendChild(a);
+                        a.click();
+                        document.body.removeChild(a);
+                        URL.revokeObjectURL(url);
+                      }}
+                      className="px-3 py-1.5 text-xs font-semibold text-blue-700 bg-white border border-blue-200 hover:bg-blue-50 rounded-lg"
+                    >
+                      Tải khung mẫu rỗng (.xlsx)
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap gap-2">
+                  {(
+                    [
+                      { id: 'single', label: '1 tuần' },
+                      { id: 'multi', label: 'Chọn nhiều tuần' },
+                      { id: 'range', label: 'Từ tuần – đến tuần' },
+                      { id: 'all', label: 'Tất cả tuần có dữ liệu' },
+                    ] as Array<{ id: LegacyWeekSelectMode; label: string }>
+                  ).map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => setLegacyWeekMode(m.id)}
+                      className={`px-3 py-1.5 text-xs font-semibold rounded-lg border ${
+                        legacyWeekMode === m.id
+                          ? 'bg-blue-700 text-white border-blue-700'
+                          : 'bg-white text-slate-700 border-slate-300'
+                      }`}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+
+                {legacyWeekMode === 'single' && (
+                  <div className="max-w-md">
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Chọn tuần thi đua
+                    </label>
+                    <select
+                      value={expWeekId}
+                      onChange={(e) => setExpWeekId(e.target.value)}
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                    >
+                      {sortedWeeksAsc.map((w) => {
+                        const hasData = weekDataPresenceMap.get(w.id);
+                        return (
+                          <option key={w.id} value={w.id}>
+                            {w.name} ({formatDateDDMMYYYY(w.startDate)} – {formatDateDDMMYYYY(w.endDate)})
+                            {hasData ? '' : ' [Chưa có dữ liệu]'}
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </div>
+                )}
+
+                {legacyWeekMode === 'multi' && (
+                  <div>
+                    <div className="flex items-center justify-between mb-1.5">
+                      <span className="text-xs font-semibold text-slate-700">
+                        Chọn các tuần ({legacyMultiWeekIds.length} tuần đã chọn)
+                      </span>
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setLegacyMultiWeekIds(
+                              sortedWeeksAsc.filter((w) => weekDataPresenceMap.get(w.id)).map((w) => w.id)
+                            )
+                          }
+                          className="text-xs font-semibold text-blue-700 hover:underline"
+                        >
+                          Chọn tất cả tuần có dữ liệu
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setLegacyMultiWeekIds([])}
+                          className="text-xs font-semibold text-slate-500 hover:underline"
+                        >
+                          Bỏ chọn
+                        </button>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {sortedWeeksAsc.map((w) => {
+                        const hasData = weekDataPresenceMap.get(w.id);
+                        const picked = legacyMultiWeekIds.includes(w.id);
+                        return (
+                          <button
+                            key={w.id}
+                            type="button"
+                            onClick={() =>
+                              setLegacyMultiWeekIds((prev) =>
+                                picked ? prev.filter((x) => x !== w.id) : [...prev, w.id]
+                              )
+                            }
+                            className={`px-2.5 py-1 text-xs font-semibold rounded-md border ${
+                              picked
+                                ? 'bg-blue-700 text-white border-blue-700'
+                                : hasData
+                                ? 'bg-white text-slate-700 border-slate-300'
+                                : 'bg-slate-100 text-slate-400 border-slate-200'
+                            }`}
+                          >
+                            Tuần {String(w.weekNumber).padStart(2, '0')}
+                            {!hasData ? ' (trống)' : ''}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {legacyWeekMode === 'range' && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-w-lg">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">Từ tuần</label>
+                      <select
+                        value={legacyRangeFrom}
+                        onChange={(e) => setLegacyRangeFrom(Number(e.target.value))}
+                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                      >
+                        {sortedWeeksAsc.map((w) => (
+                          <option key={w.id} value={w.weekNumber}>
+                            Tuần {String(w.weekNumber).padStart(2, '0')} ({formatDateDDMMYYYY(w.startDate)})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">Đến tuần</label>
+                      <select
+                        value={legacyRangeTo}
+                        onChange={(e) => setLegacyRangeTo(Number(e.target.value))}
+                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                      >
+                        {sortedWeeksAsc.map((w) => (
+                          <option key={w.id} value={w.weekNumber}>
+                            Tuần {String(w.weekNumber).padStart(2, '0')} ({formatDateDDMMYYYY(w.endDate)})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                )}
+
+                <div className="text-xs text-slate-600">
+                  Sẽ xuất:{' '}
+                  <span className="font-bold text-slate-900">
+                    {resolvedLegacyWeeks.filter((w) => weekDataPresenceMap.get(w.id)).length}
+                  </span>{' '}
+                  sheet tuần có dữ liệu
+                  {!isAdmin && ' · Chế độ GVCN: chỉ xuất chi tiết học sinh thuộc lớp được phân công.'}
+                </div>
               </div>
             )}
 

@@ -825,10 +825,7 @@ export async function commitHistoricalImportInChunks(params: {
         ...rest,
         updatedAt: batchTimestamp,
       });
-      if (
-        (op.collectionName === 'violations' || op.collectionName === 'students') &&
-        !payload.createdAt
-      ) {
+      if (op.collectionName === 'violations' && !payload.createdAt) {
         payload.createdAt = batchTimestamp;
       }
       batch.set(doc(db, op.collectionName, safeId), payload, { merge: false });

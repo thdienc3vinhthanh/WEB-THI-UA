@@ -585,7 +585,7 @@ function splitCellIntoEntries(
     let working = frag;
 
     // Extract explicit count markers: "(2)", "(2 lần)", "x2", "2 lần"
-    const parenCount = working.match(/\((\d+)\s*(?:lan|l|tiet|t|buoi)?\)/i);
+    const parenCount = working.match(/\((\d+)\s*(?:lần|lan|l|tiết|tiet|t|buổi|buoi)?\)/i);
     if (parenCount) {
       const n = Number(parenCount[1]);
       if (n >= 1 && n <= 20) {
@@ -594,7 +594,7 @@ function splitCellIntoEntries(
         working = working.replace(parenCount[0], ' ').trim();
       }
     } else {
-      const xCount = working.match(/(?:\bx\s*(\d+)|(\d+)\s*x\b|\b(\d+)\s*lan\b)/i);
+      const xCount = working.match(/(?:\bx\s*(\d+)|(\d+)\s*x\b|\b(\d+)\s*(?:lần|lan)\b)/i);
       if (xCount) {
         const n = Number(xCount[1] || xCount[2] || xCount[3]);
         if (n >= 1 && n <= 20) {
@@ -607,12 +607,16 @@ function splitCellIntoEntries(
 
     const detectedType = detectExplicitTypeInText(removeVietnameseTones(working), fallbackType);
 
-    // Strip known inline violation tags after '-' or ':' or parentheses to isolate student name
-    let nameCandidate = working
-      .replace(/\s*[-–:]\s*(?:di\s*tre|vang\s*[pk]|xin\s*ve|dong\s*phuc|dien\s*thoai|cup\s*tiet|phu\s*hieu|giay\s*dep|khong\s*phep|co\s*phep).*$/i, '')
-      .replace(/\((?:di\s*tre|vang\s*[pk]|xin\s*ve|dong\s*phuc|dien\s*thoai|cup\s*tiet|phu\s*hieu|giay\s*dep|p|k)[^)]*\)/gi, '')
-      .replace(/\s+/g, ' ')
-      .trim();
+    // Strip known inline violation tags after '-' / '–' / ':' or inside '(...)' using tone-stripped matching
+    const violTagRegex = /(?:di\s*tre|vang\s*[pk]|xin\s*ve|dong\s*phuc|dien\s*thoai|dtdd|cup\s*tiet|bo\s*tiet|phu\s*hieu|giay\s*dep|khong\s*phep|co\s*phep|^(?:p|k)$)/i;
+    let nameCandidate = working.replace(/\(([^)]+)\)/g, (full, inner: string) =>
+      violTagRegex.test(removeVietnameseTones(inner).trim()) ? ' ' : full
+    );
+    const sepMatch = nameCandidate.match(/\s*[-–:]\s*(.+)$/);
+    if (sepMatch && violTagRegex.test(removeVietnameseTones(sepMatch[1]).trim())) {
+      nameCandidate = nameCandidate.slice(0, sepMatch.index);
+    }
+    nameCandidate = nameCandidate.replace(/\s+/g, ' ').trim();
 
     if (!nameCandidate) nameCandidate = working;
 
