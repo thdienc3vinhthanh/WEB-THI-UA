@@ -13,6 +13,7 @@ import {
 import { AccessGate } from '../components/AccessGate';
 import { ClearClassDataModal } from '../components/ClearClassDataModal';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+import { DateInputWithDay } from '../components/DateInputWithDay';
 import { useApp } from '../contexts/AppContext';
 import { exportStudentsExcel } from '../services/excelExport';
 import { ParsedStudentRow, parseStudentExcelFile } from '../services/excelImport';
@@ -581,8 +582,7 @@ export function StudentsPage() {
               </div>
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">Ngày tháng năm sinh</label>
-                <input
-                  type="date"
+                <DateInputWithDay
                   value={formDateOfBirth}
                   onChange={(e) => setFormDateOfBirth(e.target.value)}
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"

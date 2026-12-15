@@ -1,9 +1,10 @@
 import React, { useMemo, useState } from 'react';
 import { Award, CheckCircle2, Flag, Plus, Trash2, Users, X } from 'lucide-react';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+import { DateInputWithDay } from '../components/DateInputWithDay';
 import { useApp } from '../contexts/AppContext';
 import { softDeleteDocument, upsertDocument } from '../services/firestoreService';
-import { Activity, ActivityParticipation, BonusRecord, OrganizerType } from '../types';
+import { Activity, ActivityParticipation, OrganizerType } from '../types';
 import { formatDateDDMMYYYY, getTodayISO_VN, makeSafeId } from '../utils/vietnamese';
 
 const ORGANIZER_LABELS: Record<OrganizerType, string> = {
@@ -17,18 +18,15 @@ export function ActivitiesPage() {
   const {
     effectiveRole,
     assignedClassIds,
-    firebaseUser,
     classes,
     weeks,
     settings,
     activities,
     participations,
-    bonusRecords,
     showToast,
   } = useApp();
 
   const isAdmin = effectiveRole === 'admin';
-  const [activeTab, setActiveTab] = useState<'movements' | 'volunteer'>('movements');
 
   // Create Activity modal
   const [createOpen, setCreateOpen] = useState(false);
@@ -44,13 +42,6 @@ export function ActivitiesPage() {
   // Participation editor state
   const [selectedActivityId, setSelectedActivityId] = useState<string>('');
   const [deleteTarget, setDeleteTarget] = useState<Activity | null>(null);
-
-  // Volunteer / Other bonus record form
-  const [volWeekId, setVolWeekId] = useState(settings.activeWeekId || weeks[0]?.id || 'week_15');
-  const [volClassId, setVolClassId] = useState(classes[0]?.id || 'class_10A1');
-  const [volCategory, setVolCategory] = useState<'volunteer' | 'theme' | 'other'>('volunteer');
-  const [volPoints, setVolPoints] = useState(20);
-  const [volReason, setVolReason] = useState('');
 
   const activeActivities = useMemo(
     () => activities.filter((a) => !a.deleted).sort((a, b) => b.startDate.localeCompare(a.startDate)),
@@ -149,40 +140,6 @@ export function ActivitiesPage() {
     }
   };
 
-  const handleSaveBonus = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!isAdmin || !firebaseUser || !volReason.trim()) return;
-    const cls = classes.find((c) => c.id === volClassId);
-    if (!cls) return;
-
-    const rec: BonusRecord = {
-      id: makeSafeId(`bonus_${Date.now()}_${cls.name}`),
-      weekId: volWeekId,
-      classId: cls.id,
-      className: cls.name,
-      grade: cls.grade,
-      category: volCategory,
-      date: getTodayISO_VN(),
-      points: Number(volPoints) || 0,
-      reason: volReason.trim(),
-      recordedByUid: firebaseUser.uid,
-      deleted: false,
-    };
-
-    try {
-      await upsertDocument(
-        'bonus_records',
-        rec,
-        `Cộng/trừ điểm (${rec.category}) lớp ${cls.name}: ${rec.points}đ`,
-        true
-      );
-      showToast(`Đã lưu điểm ${cls.name}: ${rec.points >= 0 ? `+${rec.points}` : rec.points}đ.`);
-      setVolReason('');
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Lỗi lưu điểm thưởng.', 'error');
-    }
-  };
-
   const activityStats = useMemo(() => {
     if (!selectedActivity) return { participated: 0, notParticipated: classes.length, withAchievement: 0 };
     const parts = participations.filter(
@@ -196,64 +153,30 @@ export function ActivitiesPage() {
     };
   }, [selectedActivity, participations, classes.length]);
 
-  const activeBonusList = useMemo(
-    () =>
-      bonusRecords
-        .filter((b) => !b.deleted && (isAdmin || assignedClassIds.includes(b.classId)))
-        .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || '')),
-    [bonusRecords, isAdmin, assignedClassIds]
-  );
-
   return (
     <div className="space-y-6">
       {/* Header */}
       <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h2 className="text-lg font-bold text-slate-900">Quản lý Phong trào, Hội thi & Lao động tình nguyện</h2>
+          <h2 className="text-lg font-bold text-slate-900">Quản lý Phong trào và Hội thi</h2>
           <p className="text-sm text-slate-500 mt-0.5">
-            Theo dõi tỷ lệ tham gia phong trào tự động cộng điểm thưởng và ghi nhận lao động tình nguyện.
+            Theo dõi tỷ lệ tham gia phong trào và tự động cộng điểm thưởng thi đua cho các lớp.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
-            <button
-              type="button"
-              onClick={() => setActiveTab('movements')}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-md ${
-                activeTab === 'movements' ? 'bg-white text-blue-700 shadow-xs' : 'text-slate-600'
-              }`}
-            >
-              Phong trào & Hội thi
-            </button>
-            {effectiveRole !== 'public' && (
-              <button
-                type="button"
-                onClick={() => setActiveTab('volunteer')}
-                className={`px-3 py-1.5 text-xs font-semibold rounded-md ${
-                  activeTab === 'volunteer' ? 'bg-white text-blue-700 shadow-xs' : 'text-slate-600'
-                }`}
-              >
-                Lao động tình nguyện & Điều chỉnh
-              </button>
-            )}
-          </div>
-
-          {isAdmin && activeTab === 'movements' && (
-            <button
-              type="button"
-              onClick={() => setCreateOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold rounded-lg"
-            >
-              <Plus className="w-4 h-4" />
-              Tạo phong trào
-            </button>
-          )}
-        </div>
+        {isAdmin && (
+          <button
+            type="button"
+            onClick={() => setCreateOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold rounded-lg shrink-0"
+          >
+            <Plus className="w-4 h-4" />
+            Tạo phong trào
+          </button>
+        )}
       </div>
 
-      {activeTab === 'movements' ? (
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
           {/* Activities List */}
           <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
             <h3 className="text-sm font-bold text-slate-900">Danh sách hoạt động ({activeActivities.length})</h3>
@@ -374,154 +297,7 @@ export function ActivitiesPage() {
               </div>
             )}
           </div>
-        </div>
-      ) : (
-        /* Volunteer Labor & Manual Adjustments Tab */
-        <div className="space-y-5">
-          {isAdmin && (
-            <form
-              onSubmit={handleSaveBonus}
-              className="bg-white border border-slate-200 rounded-xl p-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end"
-            >
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Tuần</label>
-                <select
-                  value={volWeekId}
-                  onChange={(e) => setVolWeekId(e.target.value)}
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
-                >
-                  {weeks.map((w) => (
-                    <option key={w.id} value={w.id}>
-                      {w.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Lớp</label>
-                <select
-                  value={volClassId}
-                  onChange={(e) => setVolClassId(e.target.value)}
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white font-semibold"
-                >
-                  {classes.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Loại khoản điểm</label>
-                <select
-                  value={volCategory}
-                  onChange={(e) => setVolCategory(e.target.value as 'volunteer' | 'theme' | 'other')}
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
-                >
-                  <option value="volunteer">Lao động tình nguyện</option>
-                  <option value="theme">Chủ điểm tuần (Thủ công)</option>
-                  <option value="other">Điều chỉnh khác</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Số điểm (+/-)</label>
-                <input
-                  type="number"
-                  value={volPoints}
-                  onChange={(e) => setVolPoints(Number(e.target.value))}
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono"
-                />
-              </div>
-
-              <div className="sm:col-span-2 lg:col-span-4">
-                <label className="block text-xs font-medium text-slate-700 mb-1">Lý do / Nội dung</label>
-                <input
-                  type="text"
-                  value={volReason}
-                  onChange={(e) => setVolReason(e.target.value)}
-                  placeholder="Ví dụ: Tham gia trực cờ đỏ / Lao động tình nguyện chăm sóc cây xanh..."
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
-                />
-              </div>
-
-              <button
-                type="submit"
-                disabled={!volReason.trim()}
-                className="w-full px-4 py-2 bg-blue-700 hover:bg-blue-800 disabled:opacity-50 text-white text-xs font-bold rounded-lg"
-              >
-                Lưu khoản điểm
-              </button>
-            </form>
-          )}
-
-          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-            <div className="overflow-x-auto">
-              <table className="w-full text-sm text-left">
-                <thead className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600">
-                  <tr>
-                    <th className="px-4 py-3">Tuần</th>
-                    <th className="px-4 py-3">Lớp</th>
-                    <th className="px-4 py-3">Loại</th>
-                    <th className="px-4 py-3">Nội dung</th>
-                    <th className="px-4 py-3 text-right">Điểm</th>
-                    {isAdmin && <th className="px-4 py-3 text-right">Thao tác</th>}
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {activeBonusList.length === 0 ? (
-                    <tr>
-                      <td colSpan={isAdmin ? 6 : 5} className="px-4 py-8 text-center text-slate-500">
-                        Chưa có khoản cộng/trừ lao động tình nguyện hoặc điều chỉnh nào.
-                      </td>
-                    </tr>
-                  ) : (
-                    activeBonusList.map((b) => {
-                      const wk = weeks.find((w) => w.id === b.weekId);
-                      return (
-                        <tr key={b.id} className="hover:bg-slate-50">
-                          <td className="px-4 py-2.5 text-xs">{wk?.name || b.weekId}</td>
-                          <td className="px-4 py-2.5 font-bold">{b.className}</td>
-                          <td className="px-4 py-2.5 text-xs">
-                            {b.category === 'volunteer'
-                              ? 'Lao động tình nguyện'
-                              : b.category === 'theme'
-                              ? 'Chủ điểm'
-                              : 'Điều chỉnh khác'}
-                          </td>
-                          <td className="px-4 py-2.5 text-slate-700">{b.reason}</td>
-                          <td
-                            className={`px-4 py-2.5 text-right font-mono font-bold tabular-nums ${
-                              b.points >= 0 ? 'text-emerald-700' : 'text-red-600'
-                            }`}
-                          >
-                            {b.points > 0 ? `+${b.points}` : b.points}
-                          </td>
-                          {isAdmin && (
-                            <td className="px-4 py-2.5 text-right">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  softDeleteDocument('bonus_records', b.id, `Xóa điểm thưởng ${b.className}`)
-                                }
-                                className="p-1 text-red-600 hover:bg-red-50 rounded"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            </td>
-                          )}
-                        </tr>
-                      );
-                    })
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-      )}
+      </div>
 
       {/* Create Activity Modal */}
       {createOpen && (
@@ -577,11 +353,10 @@ export function ActivitiesPage() {
                   </select>
                 </div>
               </div>
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">Ngày triển khai</label>
-                  <input
-                    type="date"
+                  <DateInputWithDay
                     value={actStartDate}
                     onChange={(e) => setActStartDate(e.target.value)}
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
@@ -589,8 +364,7 @@ export function ActivitiesPage() {
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">Hạn hoàn thành</label>
-                  <input
-                    type="date"
+                  <DateInputWithDay
                     value={actDeadline}
                     onChange={(e) => setActDeadline(e.target.value)}
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"

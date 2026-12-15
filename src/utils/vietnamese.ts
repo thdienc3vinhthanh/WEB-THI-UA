@@ -120,6 +120,26 @@ export function getShortDayLabelVN(isoDate: string): string {
   return map[dow] ?? '';
 }
 
+export function getFullDayLabelVN(isoDate?: string | null): string {
+  if (!isoDate) return '';
+  const clean = isoDate.trim().slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(clean)) return '';
+  const [y, m, d] = clean.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (Number.isNaN(dt.getTime())) return '';
+  const dow = dt.getUTCDay();
+  const map: Record<number, string> = {
+    0: 'Chủ Nhật',
+    1: 'Thứ Hai',
+    2: 'Thứ Ba',
+    3: 'Thứ Tư',
+    4: 'Thứ Năm',
+    5: 'Thứ Sáu',
+    6: 'Thứ Bảy',
+  };
+  return map[dow] ?? '';
+}
+
 /**
  * Generates the standard 6 active competition days (Friday -> Thursday, skipping Sunday)
  * starting from a given startDate (typically Friday) up to endDate (typically Thursday).

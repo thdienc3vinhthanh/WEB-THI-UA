@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { BookOpen, Save } from 'lucide-react';
 import { AccessGate } from '../components/AccessGate';
+import { DateInputWithDay } from '../components/DateInputWithDay';
 import { useApp } from '../contexts/AppContext';
 import { upsertDocument } from '../services/firestoreService';
 import { LessonRecord } from '../types';
@@ -140,8 +141,7 @@ export function LessonBookPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
-          <input
-            type="date"
+          <DateInputWithDay
             value={date}
             onChange={(e) => setDate(e.target.value)}
             className="px-3 py-2 text-sm border border-slate-300 rounded-lg"
@@ -161,18 +161,18 @@ export function LessonBookPage() {
       </div>
 
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="overflow-x-auto">
+        <div className="overflow-auto max-h-[calc(100vh-235px)] min-h-[380px]">
           <table className="w-full text-sm text-left">
-            <thead className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600">
+            <thead className="sticky top-0 z-20 bg-slate-50 shadow-[inset_0_-1px_0_0_#e2e8f0] text-xs font-semibold text-slate-600">
               <tr>
-                <th className="px-3 py-3 w-12 text-center">STT</th>
-                <th className="px-3 py-3">Lớp</th>
-                <th className="px-3 py-3 text-center">Số tiết A (0đ)</th>
-                <th className="px-3 py-3 text-center">Số tiết B (-5đ)</th>
-                <th className="px-3 py-3 text-center">Số tiết C (-10đ)</th>
-                <th className="px-3 py-3 text-center">Số tiết D (-15đ)</th>
-                <th className="px-3 py-3 text-right">Điểm trừ</th>
-                <th className="px-3 py-3">Ghi chú</th>
+                <th className="px-3 py-3 w-12 text-center bg-slate-50">STT</th>
+                <th className="px-3 py-3 bg-slate-50">Lớp</th>
+                <th className="px-3 py-3 text-center bg-slate-50">Số tiết A (0đ)</th>
+                <th className="px-3 py-3 text-center bg-slate-50">Số tiết B (-5đ)</th>
+                <th className="px-3 py-3 text-center bg-slate-50">Số tiết C (-10đ)</th>
+                <th className="px-3 py-3 text-center bg-slate-50">Số tiết D (-15đ)</th>
+                <th className="px-3 py-3 text-right bg-slate-50">Điểm trừ</th>
+                <th className="px-3 py-3 bg-slate-50">Ghi chú</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">

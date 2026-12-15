@@ -16,6 +16,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { PRESET_SCHOOL_YEARS } from '../constants/schoolData';
+import { DateInputWithDay } from './DateInputWithDay';
 import { useApp } from '../contexts/AppContext';
 import { exportHistoricalTemplateExcel } from '../services/excelExport';
 import {
@@ -1257,8 +1258,7 @@ export function HistoricalImportPanel() {
                         <td className="px-3 py-2 font-mono">{d.rawHeader}</td>
                         <td className="px-3 py-2 text-slate-700">{d.reason}</td>
                         <td className="px-3 py-2">
-                          <input
-                            type="date"
+                          <DateInputWithDay
                             value={d.selectedDateISO}
                             onChange={(e) => handleUpdateDateIssueValue(d.id, e.target.value)}
                             className="px-2 py-1 border border-slate-300 rounded bg-white font-mono"

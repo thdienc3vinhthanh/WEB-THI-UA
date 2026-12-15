@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { AccessGate } from '../components/AccessGate';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+import { DateInputWithDay } from '../components/DateInputWithDay';
 import { useApp } from '../contexts/AppContext';
 import { softDeleteDocument, upsertDocument } from '../services/firestoreService';
 import { GradeLevel, SessionTime, Student, ViolationRecord } from '../types';
@@ -53,11 +54,12 @@ export function ViolationsPage() {
 
   const [studentQuery, setStudentQuery] = useState('');
   const [selectedStudents, setSelectedStudents] = useState<Student[]>([]);
-  const [selectedVTypeIds, setSelectedVTypeIds] = useState<string[]>(['vt_di_tre']);
+  const [selectedVTypeIds, setSelectedVTypeIds] = useState<string[]>(['vt_vang_p']);
   const [customPointsMap, setCustomPointsMap] = useState<Record<string, number>>({});
   const [count, setCount] = useState(1);
   const [notes, setNotes] = useState('');
   const [saving, setSaving] = useState(false);
+  const [syncedExistingKey, setSyncedExistingKey] = useState<string | null>(null);
 
   // Duplicate warning modal
   const [pendingDuplicateConfirm, setPendingDuplicateConfirm] = useState<{
@@ -101,6 +103,116 @@ export function ViolationsPage() {
     () => violationTypes.filter((v) => v.active),
     [violationTypes]
   );
+
+  const defaultExcusedTypeId = useMemo(() => {
+    const match =
+      activeViolationTypes.find(
+        (v) =>
+          v.isAbsenceExcused ||
+          v.id === 'vt_vang_p' ||
+          removeVietnameseTones(v.name).includes('vang co phep')
+      ) || activeViolationTypes[0];
+    return match?.id || 'vt_vang_p';
+  }, [activeViolationTypes]);
+
+  const singleSelectedStudent =
+    !batchMultiStudent && selectedStudents.length === 1 ? selectedStudents[0] : null;
+
+  const existingViolationsForSelected = useMemo(() => {
+    if (!singleSelectedStudent) return [];
+    const normTargetName = removeVietnameseTones(singleSelectedStudent.fullName);
+    return violations.filter(
+      (v) =>
+        !v.deleted &&
+        v.date === date &&
+        v.classId === singleSelectedStudent.classId &&
+        (v.studentId === singleSelectedStudent.id ||
+          removeVietnameseTones(v.studentName) === normTargetName)
+    );
+  }, [singleSelectedStudent, violations, date]);
+
+  const matchViolationTypeId = (v: ViolationRecord): string => {
+    const byId = activeViolationTypes.find((t) => t.id === v.violationTypeId);
+    if (byId) return byId.id;
+    const norm = removeVietnameseTones(v.violationTypeName || '');
+    const byName = activeViolationTypes.find((t) => removeVietnameseTones(t.name) === norm);
+    return byName?.id || v.violationTypeId || '';
+  };
+
+  useEffect(() => {
+    if (!singleSelectedStudent) {
+      if (syncedExistingKey !== null) {
+        setSyncedExistingKey(null);
+        setSelectedVTypeIds([defaultExcusedTypeId]);
+        setCustomPointsMap({});
+        setCount(1);
+        setNotes('');
+      }
+      return;
+    }
+
+    const nextKey = `${date}__${singleSelectedStudent.id}`;
+    if (existingViolationsForSelected.length > 0) {
+      if (syncedExistingKey === nextKey) return;
+      const matchedIds: string[] = [];
+      const nextPoints: Record<string, number> = {};
+      for (const ev of existingViolationsForSelected) {
+        const vtId = matchViolationTypeId(ev);
+        if (vtId && activeViolationTypes.some((t) => t.id === vtId)) {
+          if (!matchedIds.includes(vtId)) matchedIds.push(vtId);
+          nextPoints[vtId] = ev.pointsPerUnit;
+        }
+      }
+      setSelectedVTypeIds(matchedIds);
+      setCustomPointsMap(nextPoints);
+      setCount(existingViolationsForSelected[0].count || 1);
+      const userNote = existingViolationsForSelected.find(
+        (ev) => ev.notes && !ev.notes.startsWith('Nguồn:')
+      )?.notes;
+      setNotes(userNote || '');
+      setSyncedExistingKey(nextKey);
+    } else if (syncedExistingKey !== null) {
+      setSyncedExistingKey(null);
+      setSelectedVTypeIds([defaultExcusedTypeId]);
+      setCustomPointsMap({});
+      setCount(1);
+      setNotes('');
+    }
+  }, [
+    singleSelectedStudent,
+    date,
+    existingViolationsForSelected,
+    syncedExistingKey,
+    defaultExcusedTypeId,
+    activeViolationTypes,
+  ]);
+
+  // Keep initial default aligned if violationTypes loaded with custom ID for Vắng có phép
+  useEffect(() => {
+    if (
+      syncedExistingKey === null &&
+      selectedStudents.length === 0 &&
+      selectedVTypeIds.length === 1 &&
+      selectedVTypeIds[0] === 'vt_vang_p' &&
+      defaultExcusedTypeId !== 'vt_vang_p'
+    ) {
+      setSelectedVTypeIds([defaultExcusedTypeId]);
+    }
+  }, [defaultExcusedTypeId, syncedExistingKey, selectedStudents.length, selectedVTypeIds]);
+
+  const studentDateViolationSummary = useMemo(() => {
+    const map = new Map<string, string[]>();
+    for (const v of violations) {
+      if (v.deleted || v.date !== date) continue;
+      const key = v.studentId
+        ? v.studentId
+        : `${v.classId}__${removeVietnameseTones(v.studentName)}`;
+      const arr = map.get(key) || [];
+      arr.push(v.violationTypeName);
+      map.set(key, arr);
+    }
+    return map;
+  }, [violations, date]);
 
   const filteredClassesForSelect = useMemo(() => {
     const base = isAdmin ? classes : classes.filter((c) => assignedClassIds.includes(c.id));
@@ -151,7 +263,7 @@ export function ViolationsPage() {
 
   const toggleViolationType = (vtId: string) => {
     setSelectedVTypeIds((prev) =>
-      prev.includes(vtId) ? (prev.length > 1 ? prev.filter((x) => x !== vtId) : prev) : [...prev, vtId]
+      prev.includes(vtId) ? prev.filter((x) => x !== vtId) : [...prev, vtId]
     );
   };
 
@@ -177,11 +289,14 @@ export function ViolationsPage() {
         );
       }
       showToast(`Đã lưu ${records.length} bản ghi vi phạm thành công!`);
-      // Keep date, session, and classId; clear student selection & notes for fast sequential entry!
+      // Keep date, session, and classId; clear student selection & reset default to Vắng có phép
       setSelectedStudents([]);
       setStudentQuery('');
       setCount(1);
       setNotes('');
+      setCustomPointsMap({});
+      setSyncedExistingKey(null);
+      setSelectedVTypeIds([defaultExcusedTypeId]);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Lỗi khi lưu vi phạm.', 'error');
     } finally {
@@ -194,17 +309,151 @@ export function ViolationsPage() {
     if (!isAdmin || !firebaseUser) return;
     if (isWeekLocked) {
       showToast(
-        `${detectedWeek?.name} đã tổng kết và khóa. Vui lòng mở khóa tuần trong Cài đặt nếu cần điều chỉnh.`,
+        `${detectedWeek?.name} đang ở trạng thái Đã tổng kết và khóa. Vui lòng mở khóa tuần trong Cài đặt nếu cần điều chỉnh.`,
         'error'
       );
       return;
     }
     if (selectedStudents.length === 0) {
-      showToast('Vui lòng chọn ít nhất một học sinh vi phạm.', 'error');
+      showToast('Vui lòng chọn ít nhất một học sinh.', 'error');
       return;
     }
     if (!detectedWeek) {
       showToast('Chưa xác định được tuần thi đua cho ngày đã chọn.', 'error');
+      return;
+    }
+
+    // If editing/removing existing violations for a single student on this date
+    if (singleSelectedStudent && existingViolationsForSelected.length > 0) {
+      setSaving(true);
+      try {
+        const selectedSet = new Set(selectedVTypeIds);
+        const existingByTypeId = new Map<string, ViolationRecord[]>();
+        const recordsToSoftDelete: ViolationRecord[] = [];
+
+        for (const ev of existingViolationsForSelected) {
+          const matchedId = matchViolationTypeId(ev);
+          const isRenderedType = Boolean(matchedId && activeViolationTypes.some((t) => t.id === matchedId));
+          if (isRenderedType && !selectedSet.has(matchedId)) {
+            recordsToSoftDelete.push(ev);
+          } else if (isRenderedType) {
+            const arr = existingByTypeId.get(matchedId) || [];
+            arr.push(ev);
+            existingByTypeId.set(matchedId, arr);
+          }
+        }
+
+        let deletedCount = 0;
+        let updatedCount = 0;
+        let createdCount = 0;
+
+        for (const ev of recordsToSoftDelete) {
+          await softDeleteDocument(
+            'violations',
+            ev.id,
+            `Xóa vi phạm cũ "${ev.violationTypeName}" của ${ev.studentName} (${ev.className}) ngày ${formatDateDDMMYYYY(ev.date)}`,
+            ev as unknown as Record<string, unknown>
+          );
+          deletedCount += 1;
+        }
+
+        const trimmedNote = notes.trim();
+        for (const vtId of selectedVTypeIds) {
+          const vt = activeViolationTypes.find((t) => t.id === vtId);
+          if (!vt) continue;
+          const ptsPerUnit = getPointsForType(vtId);
+          const totalPts = ptsPerUnit * count;
+          const existingList = existingByTypeId.get(vtId) || [];
+
+          if (existingList.length > 0) {
+            const primary = existingList[0];
+            const cleanExistingNote = (primary.notes || '').startsWith('Nguồn:') ? '' : (primary.notes || '');
+            if (
+              primary.count !== count ||
+              primary.pointsPerUnit !== ptsPerUnit ||
+              cleanExistingNote !== trimmedNote
+            ) {
+              const updatedRec: ViolationRecord = {
+                ...primary,
+                count,
+                pointsPerUnit: ptsPerUnit,
+                totalPoints: totalPts,
+                notes: trimmedNote,
+              };
+              await upsertDocument(
+                'violations',
+                updatedRec,
+                `Cập nhật vi phạm: ${updatedRec.studentName} (${updatedRec.className}) - ${updatedRec.violationTypeName} (${updatedRec.totalPoints}đ)`,
+                false,
+                primary as unknown as Record<string, unknown>
+              );
+              updatedCount += 1;
+            }
+          } else {
+            const newRec: ViolationRecord = {
+              id: makeSafeId(`viol_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`),
+              date,
+              weekId: detectedWeek.id,
+              session,
+              grade: singleSelectedStudent.grade,
+              classId: singleSelectedStudent.classId,
+              className: singleSelectedStudent.className,
+              studentId: singleSelectedStudent.id,
+              studentCode: singleSelectedStudent.studentCode,
+              studentName: singleSelectedStudent.fullName,
+              violationTypeId: vt.id,
+              violationTypeName: vt.name,
+              count,
+              pointsPerUnit: ptsPerUnit,
+              totalPoints: totalPts,
+              notes: trimmedNote,
+              recordedByUid: firebaseUser.uid,
+              recordedByName: userAccount?.displayName || firebaseUser.displayName || 'Admin',
+              source: 'manual',
+              needsConfirmation: false,
+              includedInDayTotal: true,
+              deleted: false,
+              createdAt: getNowISO(),
+            };
+            await upsertDocument(
+              'violations',
+              newRec,
+              `Ghi nhận vi phạm: ${newRec.studentName} (${newRec.className}) - ${newRec.violationTypeName} (${newRec.totalPoints}đ)`,
+              true
+            );
+            createdCount += 1;
+          }
+        }
+
+        if (deletedCount > 0 && createdCount === 0 && updatedCount === 0) {
+          showToast(`Đã bỏ ${deletedCount} vi phạm cũ của ${singleSelectedStudent.fullName}.`);
+        } else if (deletedCount > 0 || updatedCount > 0 || createdCount > 0) {
+          const parts: string[] = [];
+          if (createdCount > 0) parts.push(`thêm ${createdCount}`);
+          if (updatedCount > 0) parts.push(`sửa ${updatedCount}`);
+          if (deletedCount > 0) parts.push(`bỏ ${deletedCount}`);
+          showToast(`Đã cập nhật vi phạm cho ${singleSelectedStudent.fullName} (${parts.join(', ')}).`);
+        } else {
+          showToast('Không có thay đổi nào so với vi phạm đã ghi.', 'info');
+        }
+
+        setSelectedStudents([]);
+        setStudentQuery('');
+        setCount(1);
+        setNotes('');
+        setCustomPointsMap({});
+        setSyncedExistingKey(null);
+        setSelectedVTypeIds([defaultExcusedTypeId]);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Lỗi khi cập nhật vi phạm.', 'error');
+      } finally {
+        setSaving(false);
+      }
+      return;
+    }
+
+    if (selectedVTypeIds.length === 0) {
+      showToast('Vui lòng chọn ít nhất một nội dung vi phạm.', 'error');
       return;
     }
 
@@ -414,8 +663,7 @@ export function ViolationsPage() {
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">1. Ngày ghi nhận</label>
-                <input
-                  type="date"
+                <DateInputWithDay
                   value={date}
                   onChange={(e) => setDate(e.target.value)}
                   className="w-full px-3 py-2.5 text-sm border border-slate-300 rounded-lg"
@@ -521,6 +769,10 @@ export function ViolationsPage() {
                     const isSelected = selectedStudents.some((x) => x.id === stu.id);
                     const isDupName =
                       (sameNameCounts.get(`${stu.classId}_${removeVietnameseTones(stu.fullName)}`) || 0) > 1;
+                    const existingOnDate =
+                      studentDateViolationSummary.get(stu.id) ||
+                      studentDateViolationSummary.get(`${stu.classId}__${removeVietnameseTones(stu.fullName)}`) ||
+                      [];
                     return (
                       <button
                         key={stu.id}
@@ -544,6 +796,11 @@ export function ViolationsPage() {
                               (Trùng tên)
                             </span>
                           )}
+                          {existingOnDate.length > 0 && (
+                            <span className="px-1.5 py-0.5 text-[11px] font-semibold bg-amber-100 text-amber-800 rounded shrink-0">
+                              Đã ghi: {existingOnDate.join(', ')}
+                            </span>
+                          )}
                         </div>
                         <div className="flex items-center gap-2 text-xs text-slate-500 shrink-0 font-mono">
                           {stu.dateOfBirth && (
@@ -565,18 +822,48 @@ export function ViolationsPage() {
 
             {/* Step 4: Violation Type(s) */}
             <div className="space-y-2.5">
-              <label className="block text-xs font-semibold text-slate-700">
-                4. Chọn nội dung vi phạm (có thể chọn nhiều lỗi cho 1 học sinh)
-              </label>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="block text-xs font-semibold text-slate-700">
+                  4. Chọn nội dung vi phạm (mặc định: Vắng có phép; có thể chọn hoặc bỏ nhiều lỗi)
+                </label>
+                {existingViolationsForSelected.length > 0 && (
+                  <span className="text-xs font-semibold text-amber-700">
+                    Đang hiển thị {existingViolationsForSelected.length} vi phạm đã ghi ngày {formatDateDDMMYYYY(date)}
+                  </span>
+                )}
+              </div>
+
+              {existingViolationsForSelected.length > 0 && (
+                <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-900 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <span className="font-bold">{singleSelectedStudent?.fullName}</span> đã có vi phạm ngày{' '}
+                    <span className="font-semibold">{formatDateDDMMYYYY(date)}</span>:{' '}
+                    <span className="font-semibold">
+                      {existingViolationsForSelected
+                        .map((ev) => `${ev.violationTypeName} (${ev.totalPoints}đ)`)
+                        .join(', ')}
+                    </span>
+                    . Nhấn vào vi phạm đang chọn để bỏ vi phạm cũ (hoặc chọn thêm vi phạm đúng) rồi bấm Lưu.
+                  </div>
+                </div>
+              )}
+
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
                 {activeViolationTypes.map((vt) => {
                   const active = selectedVTypeIds.includes(vt.id);
+                  const wasRecorded = existingViolationsForSelected.some(
+                    (ev) => matchViolationTypeId(ev) === vt.id
+                  );
                   const currentPts = getPointsForType(vt.id);
                   return (
                     <div
                       key={vt.id}
                       className={`border rounded-lg p-2.5 transition-colors ${
-                        active ? 'border-red-400 bg-red-50/70' : 'border-slate-200 bg-white hover:bg-slate-50'
+                        active
+                          ? 'border-red-400 bg-red-50/70'
+                          : wasRecorded
+                          ? 'border-amber-300 bg-amber-50/60'
+                          : 'border-slate-200 bg-white hover:bg-slate-50'
                       }`}
                     >
                       <button
@@ -584,7 +871,20 @@ export function ViolationsPage() {
                         onClick={() => toggleViolationType(vt.id)}
                         className="w-full text-left"
                       >
-                        <div className="text-xs font-semibold text-slate-900 leading-snug">{vt.name}</div>
+                        <div className="flex items-start justify-between gap-1">
+                          <div className="text-xs font-semibold text-slate-900 leading-snug">{vt.name}</div>
+                          {wasRecorded && (
+                            <span
+                              className={`px-1.5 py-0.5 text-[10px] font-bold rounded shrink-0 ${
+                                active
+                                  ? 'bg-red-100 text-red-700'
+                                  : 'bg-amber-200 text-amber-900'
+                              }`}
+                            >
+                              {active ? 'Đã ghi' : 'Sẽ bỏ'}
+                            </span>
+                          )}
+                        </div>
                         <div className="text-xs font-mono font-bold text-red-600 mt-1 tabular-nums">
                           {currentPts} điểm
                         </div>
@@ -643,11 +943,34 @@ export function ViolationsPage() {
 
               <button
                 type="submit"
-                disabled={saving || selectedStudents.length === 0 || isWeekLocked}
-                className="w-full py-2.5 px-4 bg-blue-700 hover:bg-blue-800 disabled:opacity-50 text-white text-sm font-bold rounded-lg flex items-center justify-center gap-2 transition-colors"
+                disabled={
+                  saving ||
+                  selectedStudents.length === 0 ||
+                  isWeekLocked ||
+                  (selectedVTypeIds.length === 0 && existingViolationsForSelected.length === 0)
+                }
+                className={`w-full py-2.5 px-4 disabled:opacity-50 text-white text-sm font-bold rounded-lg flex items-center justify-center gap-2 transition-colors ${
+                  existingViolationsForSelected.length > 0 && selectedVTypeIds.length === 0
+                    ? 'bg-red-600 hover:bg-red-700'
+                    : 'bg-blue-700 hover:bg-blue-800'
+                }`}
               >
-                <Plus className="w-4 h-4" />
-                LƯU VI PHẠM ({totalPreviewPoints}đ)
+                {existingViolationsForSelected.length > 0 && selectedVTypeIds.length === 0 ? (
+                  <>
+                    <Trash2 className="w-4 h-4" />
+                    XÓA VI PHẠM ĐÃ BỎ ({existingViolationsForSelected.length} lỗi)
+                  </>
+                ) : existingViolationsForSelected.length > 0 ? (
+                  <>
+                    <Check className="w-4 h-4" />
+                    CẬP NHẬT VI PHẠM ({totalPreviewPoints}đ)
+                  </>
+                ) : (
+                  <>
+                    <Plus className="w-4 h-4" />
+                    LƯU VI PHẠM ({totalPreviewPoints}đ)
+                  </>
+                )}
               </button>
             </div>
           </form>
@@ -679,8 +1002,7 @@ export function ViolationsPage() {
           </div>
 
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
-            <input
-              type="date"
+            <DateInputWithDay
               value={filterDate}
               onChange={(e) => setFilterDate(e.target.value)}
               className="px-2.5 py-2 text-xs border border-slate-300 rounded-lg"

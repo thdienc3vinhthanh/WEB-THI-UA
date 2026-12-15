@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { BarChart3, Flag, Sparkles } from 'lucide-react';
+import { DateInputWithDay } from '../components/DateInputWithDay';
 import { useApp } from '../contexts/AppContext';
 import { GradeLevel } from '../types';
 import { formatDateDDMMYYYY } from '../utils/vietnamese';
@@ -317,8 +318,7 @@ export function ReportsPage() {
           </select>
 
           {periodMode === 'day' && (
-            <input
-              type="date"
+            <DateInputWithDay
               value={selectedDate}
               onChange={(e) => setSelectedDate(e.target.value)}
               className="px-3 py-2 text-sm border border-slate-300 rounded-lg"

@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
-import { Download } from 'lucide-react';
-import { AccessGate } from '../components/AccessGate';
+import { Download, Info } from 'lucide-react';
+import { DateInputWithDay } from '../components/DateInputWithDay';
 import { HistoricalImportPanel } from '../components/HistoricalImportPanel';
 import { useApp } from '../contexts/AppContext';
 import {
@@ -54,6 +54,7 @@ export function ExcelCenterPage() {
   } = useApp();
 
   const isAdmin = effectiveRole === 'admin';
+  const isPublic = effectiveRole === 'public';
   const [activeTab, setActiveTab] = useState<'export' | 'import_history'>('export');
 
   // Export state
@@ -78,16 +79,16 @@ export function ExcelCenterPage() {
   const [exporting, setExporting] = useState(false);
 
   const allowedClasses = useMemo(
-    () => (isAdmin ? classes : classes.filter((c) => assignedClassIds.includes(c.id))),
-    [classes, isAdmin, assignedClassIds]
+    () => (isAdmin || isPublic ? classes : classes.filter((c) => assignedClassIds.includes(c.id))),
+    [classes, isAdmin, isPublic, assignedClassIds]
   );
 
   const targetClasses = useMemo(() => {
-    if (!isAdmin) return allowedClasses;
+    if (!isAdmin && !isPublic) return allowedClasses;
     if (scopeMode === 'all') return classes;
     if (scopeMode === 'grade') return classes.filter((c) => c.grade === selectedGrade);
     return classes.filter((c) => selectedClassIds.includes(c.id));
-  }, [isAdmin, allowedClasses, scopeMode, classes, selectedGrade, selectedClassIds]);
+  }, [isAdmin, isPublic, allowedClasses, scopeMode, classes, selectedGrade, selectedClassIds]);
 
   const targetClassIdSet = useMemo(() => new Set(targetClasses.map((c) => c.id)), [targetClasses]);
 
@@ -101,19 +102,30 @@ export function ExcelCenterPage() {
     for (const w of sortedWeeksAsc) {
       m.set(
         w.id,
-        weekHasExportableData({
-          week: w,
-          weeklyResults,
-          violations,
-          lessonRecords,
-          cleaningRecords,
-          bonusRecords,
-          participations,
-        })
+        isPublic
+          ? weeklyResults.some((r) => r.weekId === w.id && r.published)
+          : weekHasExportableData({
+              week: w,
+              weeklyResults,
+              violations,
+              lessonRecords,
+              cleaningRecords,
+              bonusRecords,
+              participations,
+            })
       );
     }
     return m;
-  }, [sortedWeeksAsc, weeklyResults, violations, lessonRecords, cleaningRecords, bonusRecords, participations]);
+  }, [
+    sortedWeeksAsc,
+    isPublic,
+    weeklyResults,
+    violations,
+    lessonRecords,
+    cleaningRecords,
+    bonusRecords,
+    participations,
+  ]);
 
   const resolvedLegacyWeeks = useMemo(() => {
     if (legacyWeekMode === 'single') {
@@ -140,16 +152,26 @@ export function ExcelCenterPage() {
     weekDataPresenceMap,
   ]);
 
-  if (effectiveRole === 'public') {
-    return (
-      <AccessGate
-        title="Xuất & Nhập Excel yêu cầu đăng nhập"
-        description="Vui lòng đăng nhập bằng tài khoản Quản trị viên hoặc Giáo viên chủ nhiệm để xuất báo cáo Excel hoặc nhập dữ liệu lịch sử."
-      />
-    );
-  }
+  const isPrivateOnlyExportSelected =
+    isPublic &&
+    [
+      'daily_violations',
+      'weekly_violations',
+      'monthly_violations',
+      'class_violations',
+      'student_violations',
+      'cleaning_summary',
+      'activities_summary',
+    ].includes(exportType);
 
   const handleRunExport = async () => {
+    if (isPrivateOnlyExportSelected) {
+      showToast(
+        'Chế độ Bình thường chỉ xuất được báo cáo tổng hợp đã công bố (mục 2.2, 6, 7, 10). Vui lòng đăng nhập để xuất chi tiết vi phạm cá nhân.',
+        'info'
+      );
+      return;
+    }
     setExporting(true);
     try {
       const scopedViolations = violations.filter(
@@ -197,6 +219,7 @@ export function ExcelCenterPage() {
           weeklyThemes,
           allowedClassIds: targetClassIdSet,
           isAdmin,
+          isPublic,
         });
         const skippedMsg =
           res.skippedWeekNumbers.length > 0
@@ -245,23 +268,36 @@ export function ExcelCenterPage() {
       } else if (exportType === 'weekly_summary') {
         if (!selectedWeek) throw new Error('Chưa chọn tuần thi đua.');
         const theme = weeklyThemes.find((t) => t.id === selectedWeek.themeId);
-        const raw = targetClasses.map((cls) => {
-          const existing = weeklyResults.find(
-            (r) => r.weekId === selectedWeek.id && r.classId === cls.id
+        let raw = [];
+        if (isPublic) {
+          raw = weeklyResults.filter(
+            (r) =>
+              r.weekId === selectedWeek.id &&
+              r.published &&
+              targetClassIdSet.has(r.classId)
           );
-          if (!isAdmin && existing) return existing;
-          return computeClassWeeklyResult({
-            cls,
-            week: selectedWeek,
-            violations,
-            lessonRecords,
-            cleaningRecords,
-            participations,
-            bonusRecords,
-            theme,
-            existingFrozenResult: existing,
+          if (raw.length === 0) {
+            throw new Error(`${selectedWeek.name} chưa được công bố bảng tổng kết thi đua.`);
+          }
+        } else {
+          raw = targetClasses.map((cls) => {
+            const existing = weeklyResults.find(
+              (r) => r.weekId === selectedWeek.id && r.classId === cls.id
+            );
+            if (!isAdmin && existing) return existing;
+            return computeClassWeeklyResult({
+              cls,
+              week: selectedWeek,
+              violations,
+              lessonRecords,
+              cleaningRecords,
+              participations,
+              bonusRecords,
+              theme,
+              existingFrozenResult: existing,
+            });
           });
-        });
+        }
         const grouped = rankWeeklyResultsByGrade(raw, selectedWeek);
         await exportWeeklySummaryExcel({
           settings,
@@ -270,6 +306,10 @@ export function ExcelCenterPage() {
           fileName: `Tong_ket_thi_dua_${selectedWeek.name.replace(/\s+/g, '_')}.xlsx`,
         });
       } else if (exportType === 'semester_summary' || exportType === 'school_comprehensive') {
+        const visibleResults = weeklyResults.filter((r) => isAdmin || r.published);
+        if (isPublic && visibleResults.length === 0) {
+          throw new Error('Chưa có tuần thi đua nào được công bố để xuất báo cáo.');
+        }
         await exportSemesterSummaryExcel({
           settings,
           title:
@@ -279,7 +319,7 @@ export function ExcelCenterPage() {
           periodLabel: `Năm học ${settings.currentSchoolYearLabel || '2026 - 2027'}`,
           classes: targetClasses,
           weeks,
-          results: weeklyResults.filter((r) => isAdmin || r.published),
+          results: visibleResults,
           fileName:
             exportType === 'semester_summary'
               ? 'Tong_hop_thi_dua_hoc_ky.xlsx'
@@ -353,6 +393,16 @@ export function ExcelCenterPage() {
 
       {activeTab === 'export' ? (
         <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-5">
+          {isPublic && (
+            <div className="p-3.5 bg-blue-50 border border-blue-200 rounded-lg text-xs text-blue-900 flex items-start gap-2.5">
+              <Info className="w-4 h-4 text-blue-700 shrink-0 mt-0.5" />
+              <div>
+                <span className="font-bold">Chế độ Bình thường (Công khai):</span> Bạn có thể xuất trực tiếp các bảng tổng kết thi đua đã công bố (mục{' '}
+                <span className="font-semibold">2.2, 6, 7, 10</span>). Để bảo mật thông tin học sinh, các danh sách vi phạm chi tiết theo tên học sinh yêu cầu đăng nhập tài khoản GVCN hoặc Quản trị viên.
+              </div>
+            </div>
+          )}
+
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1.5">
@@ -364,7 +414,7 @@ export function ExcelCenterPage() {
                 className="w-full px-3 py-2.5 text-sm border border-slate-300 rounded-lg bg-white font-semibold"
               >
                 <option value="daily_violations">1. Danh sách học sinh vi phạm hằng ngày</option>
-                <option value="weekly_violations">2. Danh sách vi phạm theo tuần (Mẫu mới)</option>
+                <option value="weekly_violations">2.1 Danh sách vi phạm theo tuần (Mẫu mới)</option>
                 <option value="weekly_violations_legacy">2.2 Danh sách vi phạm theo tuần (Mẫu cũ)</option>
                 <option value="monthly_violations">3. Danh sách vi phạm theo tháng</option>
                 <option value="class_violations">4. Danh sách vi phạm riêng của từng lớp</option>
@@ -375,9 +425,14 @@ export function ExcelCenterPage() {
                 <option value="activities_summary">9. Bảng thống kê tham gia phong trào, hội thi</option>
                 <option value="school_comprehensive">10. Báo cáo tổng hợp toàn trường</option>
               </select>
+              {isPrivateOnlyExportSelected && (
+                <p className="mt-1.5 text-xs text-amber-700 font-medium">
+                  Mẫu này chứa thông tin chi tiết cá nhân/nội bộ, vui lòng đăng nhập để xuất (hoặc chọn mục 2.2, 6, 7, 10 ở chế độ Bình thường).
+                </p>
+              )}
             </div>
 
-            {isAdmin && (
+            {(isAdmin || isPublic) && (
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1.5">
                   2. Phạm vi lớp xuất dữ liệu
@@ -395,7 +450,7 @@ export function ExcelCenterPage() {
             )}
           </div>
 
-          {isAdmin && scopeMode === 'grade' && (
+          {(isAdmin || isPublic) && scopeMode === 'grade' && (
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">Chọn khối</label>
               <div className="flex gap-2">
@@ -417,7 +472,7 @@ export function ExcelCenterPage() {
             </div>
           )}
 
-          {isAdmin && scopeMode === 'multi_class' && (
+          {(isAdmin || isPublic) && scopeMode === 'multi_class' && (
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1.5">
                 Chọn các lớp ({selectedClassIds.length} lớp đã chọn)
@@ -453,8 +508,7 @@ export function ExcelCenterPage() {
             {exportType === 'daily_violations' && (
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">Chọn ngày</label>
-                <input
-                  type="date"
+                <DateInputWithDay
                   value={expDate}
                   onChange={(e) => setExpDate(e.target.value)}
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
@@ -670,7 +724,11 @@ export function ExcelCenterPage() {
                     {resolvedLegacyWeeks.filter((w) => weekDataPresenceMap.get(w.id)).length}
                   </span>{' '}
                   sheet tuần có dữ liệu
-                  {!isAdmin && ' · Chế độ GVCN: chỉ xuất chi tiết học sinh thuộc lớp được phân công.'}
+                  {isPublic
+                    ? ' · Chế độ Bình thường: chỉ xuất số liệu tổng hợp đã công bố (không kèm họ tên vi phạm cá nhân).'
+                    : !isAdmin
+                    ? ' · Chế độ GVCN: chỉ xuất chi tiết học sinh thuộc lớp được phân công.'
+                    : ''}
                 </div>
               </div>
             )}

@@ -252,19 +252,34 @@ export function WeeklySummaryPage() {
               {selectedWeek ? `TỔNG KẾT THI ĐUA ${selectedWeek.name}` : 'CHƯA CÓ TUẦN THI ĐUA'}
             </h2>
             {selectedWeek && (
-              <p className={`text-slate-600 mt-1 ${presentationMode ? 'text-base' : 'text-sm'}`}>
-                Thời gian: <span className="font-semibold">{formatDateDDMMYYYY(selectedWeek.startDate)} – {formatDateDDMMYYYY(selectedWeek.endDate)}</span>
+              <div className="mt-1.5 space-y-2">
+                <p className={`text-slate-600 ${presentationMode ? 'text-base' : 'text-sm'}`}>
+                  Thời gian:{' '}
+                  <span className="font-semibold">
+                    {formatDateDDMMYYYY(selectedWeek.startDate)} – {formatDateDDMMYYYY(selectedWeek.endDate)}
+                  </span>
+                </p>
                 {(activeTheme?.title || selectedWeek.themeName) && (
-                  <>
-                    {' '}· Chủ điểm:{' '}
-                    <span className="font-semibold text-blue-800">
+                  <div className="inline-flex flex-wrap items-center gap-2.5 px-4 py-2 rounded-xl bg-blue-50 border border-blue-200">
+                    <span
+                      className={`font-bold uppercase tracking-wide text-blue-700 ${
+                        presentationMode ? 'text-sm' : 'text-xs'
+                      }`}
+                    >
+                      Chủ điểm:
+                    </span>
+                    <span
+                      className={`font-extrabold text-blue-900 leading-snug ${
+                        presentationMode ? 'text-xl sm:text-2xl' : 'text-base sm:text-lg'
+                      }`}
+                    >
                       {selectedWeek.status === 'finalized'
                         ? selectedWeek.themeName || activeTheme?.title
                         : activeTheme?.title || selectedWeek.themeName}
                     </span>
-                  </>
+                  </div>
                 )}
-              </p>
+              </div>
             )}
           </div>
 

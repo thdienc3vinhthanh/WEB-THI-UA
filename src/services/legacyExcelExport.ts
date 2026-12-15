@@ -448,6 +448,7 @@ function resolveWeekResultsByClassId(params: {
   bonusRecords: BonusRecord[];
   themes: WeeklyTheme[];
   isAdmin: boolean;
+  isPublic?: boolean;
 }): Map<string, WeeklyResult> {
   const {
     week,
@@ -460,6 +461,7 @@ function resolveWeekResultsByClassId(params: {
     bonusRecords,
     themes,
     isAdmin,
+    isPublic = false,
   } = params;
 
   const theme = themes.find((t) => t.id === week.themeId);
@@ -475,6 +477,12 @@ function resolveWeekResultsByClassId(params: {
       schoolYearId: week.schoolYearId,
     };
     const existing = weeklyResults.find((r) => r.weekId === week.id && r.classId === cls.id);
+    if (isPublic) {
+      if (existing && existing.published) {
+        rawList.push(existing);
+      }
+      continue;
+    }
     if ((week.status === 'finalized' || week.isHistorical || !isAdmin) && existing) {
       rawList.push(existing);
     } else {
@@ -1871,6 +1879,7 @@ export function buildLegacyWeeklyViolationsWorkbook(params: {
   weeklyThemes: WeeklyTheme[];
   allowedClassIds: Set<string>;
   isAdmin: boolean;
+  isPublic?: boolean;
 }): {
   workbook: ExcelJS.Workbook;
   exportedWeekNumbers: number[];
@@ -1891,6 +1900,7 @@ export function buildLegacyWeeklyViolationsWorkbook(params: {
     weeklyThemes,
     allowedClassIds,
     isAdmin,
+    isPublic = false,
   } = params;
 
   const sortedWeeks = [...selectedWeeks].sort((a, b) => a.weekNumber - b.weekNumber);
@@ -1916,15 +1926,17 @@ export function buildLegacyWeeklyViolationsWorkbook(params: {
   const skippedWeekNumbers: number[] = [];
 
   for (const week of sortedWeeks) {
-    const hasData = weekHasExportableData({
-      week,
-      weeklyResults,
-      violations,
-      lessonRecords,
-      cleaningRecords,
-      bonusRecords,
-      participations,
-    });
+    const hasData = isPublic
+      ? weeklyResults.some((r) => r.weekId === week.id && r.published)
+      : weekHasExportableData({
+          week,
+          weeklyResults,
+          violations,
+          lessonRecords,
+          cleaningRecords,
+          bonusRecords,
+          participations,
+        });
     if (!hasData) {
       skippedWeekNumbers.push(week.weekNumber);
       continue;
@@ -1941,6 +1953,7 @@ export function buildLegacyWeeklyViolationsWorkbook(params: {
       bonusRecords,
       themes: weeklyThemes,
       isAdmin,
+      isPublic,
     });
 
     if (week.weekNumber <= 2) {
@@ -2056,6 +2069,7 @@ export async function exportLegacyWeeklyViolationsExcel(params: {
   weeklyThemes: WeeklyTheme[];
   allowedClassIds: Set<string>;
   isAdmin: boolean;
+  isPublic?: boolean;
 }): Promise<{ exportedWeekNumbers: number[]; skippedWeekNumbers: number[]; fileName: string }> {
   const { workbook, exportedWeekNumbers, skippedWeekNumbers, fileName } =
     buildLegacyWeeklyViolationsWorkbook(params);

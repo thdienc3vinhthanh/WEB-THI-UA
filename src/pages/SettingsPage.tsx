@@ -21,6 +21,7 @@ import {
   X,
 } from 'lucide-react';
 import { AccessGate } from '../components/AccessGate';
+import { DateInputWithDay } from '../components/DateInputWithDay';
 import { HistoricalImportPanel } from '../components/HistoricalImportPanel';
 import { useApp } from '../contexts/AppContext';
 import {
@@ -750,8 +751,7 @@ export function SettingsPage() {
               </div>
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">Ngày bắt đầu (Thứ 6)</label>
-                <input
-                  type="date"
+                <DateInputWithDay
                   value={wkStartDate}
                   onChange={(e) => setWkStartDate(e.target.value)}
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
@@ -916,8 +916,7 @@ export function SettingsPage() {
                           </div>
                           <div>
                             <label className="block font-medium text-slate-700 mb-1">Từ ngày</label>
-                            <input
-                              type="date"
+                            <DateInputWithDay
                               value={editWkStartDate}
                               onChange={(e) => setEditWkStartDate(e.target.value)}
                               className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded-md bg-white"
@@ -925,8 +924,7 @@ export function SettingsPage() {
                           </div>
                           <div>
                             <label className="block font-medium text-slate-700 mb-1">Đến ngày</label>
-                            <input
-                              type="date"
+                            <DateInputWithDay
                               value={editWkEndDate}
                               onChange={(e) => setEditWkEndDate(e.target.value)}
                               className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded-md bg-white"

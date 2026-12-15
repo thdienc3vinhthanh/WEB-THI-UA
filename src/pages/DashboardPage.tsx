@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { DateInputWithDay } from '../components/DateInputWithDay';
 import {
   AlertCircle,
   Award,
@@ -775,13 +776,12 @@ export function DashboardPage({
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
                 />
               </div>
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">
                     Ngày bắt đầu
                   </label>
-                  <input
-                    type="date"
+                  <DateInputWithDay
                     value={newYearStart}
                     onChange={(e) => setNewYearStart(e.target.value)}
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
@@ -791,8 +791,7 @@ export function DashboardPage({
                   <label className="block text-xs font-medium text-slate-700 mb-1">
                     Ngày kết thúc
                   </label>
-                  <input
-                    type="date"
+                  <DateInputWithDay
                     value={newYearEnd}
                     onChange={(e) => setNewYearEnd(e.target.value)}
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"

@@ -1,10 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Save, Sparkles } from 'lucide-react';
 import { AccessGate } from '../components/AccessGate';
+import { DateInputWithDay } from '../components/DateInputWithDay';
 import { useApp } from '../contexts/AppContext';
 import { upsertDocument } from '../services/firestoreService';
 import { CleaningCategory, CleaningRecord, CleaningStatus } from '../types';
 import { findWeekForDate, formatDateDDMMYYYY, getTodayISO_VN, makeSafeId } from '../utils/vietnamese';
+
+const INSPECTOR_OPTIONS = ['Đỗ Công Hoàn', 'Trương Hữu Điền', 'Trần Quốc Việt'] as const;
 
 const CATEGORIES: Array<{ id: CleaningCategory; label: string }> = [
   { id: 'classroom', label: '1. Vệ sinh lớp học hằng ngày' },
@@ -35,7 +38,9 @@ export function CleaningPage() {
   const isAdmin = effectiveRole === 'admin';
   const [date, setDate] = useState(getTodayISO_VN());
   const [category, setCategory] = useState<CleaningCategory>('classroom');
-  const [inspectorName, setInspectorName] = useState(userAccount?.displayName || 'Đoàn trường');
+  const [inspectorName, setInspectorName] = useState<string>(
+    () => INSPECTOR_OPTIONS.find((name) => name === userAccount?.displayName) || INSPECTOR_OPTIONS[0]
+  );
   const [drafts, setDrafts] = useState<Record<string, CleaningDraft>>({});
   const [saving, setSaving] = useState(false);
 
@@ -65,10 +70,15 @@ export function CleaningPage() {
 
   useEffect(() => {
     const next: Record<string, CleaningDraft> = {};
+    let savedInspector: string | undefined;
     for (const cls of visibleClasses) {
       const existing = cleaningRecords.find(
         (r) => !r.deleted && r.date === date && r.category === category && r.classId === cls.id
       );
+      if (!savedInspector && existing?.inspectorName) {
+        const matched = INSPECTOR_OPTIONS.find((opt) => opt === existing.inspectorName);
+        if (matched) savedInspector = matched;
+      }
       next[cls.id] = {
         status: existing?.status ?? 'not_checked',
         points: existing?.points ?? 0,
@@ -77,12 +87,15 @@ export function CleaningPage() {
       };
     }
     setDrafts(next);
+    if (savedInspector) {
+      setInspectorName(savedInspector);
+    }
   }, [date, category, visibleClasses, cleaningRecords]);
 
   if (effectiveRole === 'public') {
     return (
       <AccessGate
-        title="Kiểm tra vệ sinh trường lớp là dữ liệu nội bộ"
+        title="Kiểm tra Vệ sinh - LĐ tình nguyện là dữ liệu nội bộ"
         description="Vui lòng đăng nhập bằng tài khoản Quản trị viên Đoàn trường hoặc Giáo viên chủ nhiệm."
       />
     );
@@ -185,7 +198,7 @@ export function CleaningPage() {
               <Sparkles className="w-4 h-4" />
               <span>Không tự động xem "Chưa kiểm tra" là "Đảm bảo"</span>
             </div>
-            <h2 className="text-lg font-bold text-slate-900">Quản lý Vệ sinh trường lớp & Bồn hoa</h2>
+            <h2 className="text-lg font-bold text-slate-900">Quản lý Vệ sinh - LĐ tình nguyện</h2>
             <p className="text-xs text-slate-500 mt-0.5">
               {detectedWeek ? `${detectedWeek.name} · ` : ''}Mức điểm hiện tại: Đảm bảo ({ensuredDefaultPts >= 0 ? `+${ensuredDefaultPts}` : ensuredDefaultPts}đ) / Chưa đảm bảo ({notEnsuredDefaultPts}đ)
             </p>
@@ -207,8 +220,7 @@ export function CleaningPage() {
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1">Ngày kiểm tra</label>
-            <input
-              type="date"
+            <DateInputWithDay
               value={date}
               onChange={(e) => setDate(e.target.value)}
               className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
@@ -230,13 +242,18 @@ export function CleaningPage() {
           </div>
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1">Người kiểm tra</label>
-            <input
-              type="text"
+            <select
               disabled={!isAdmin}
               value={inspectorName}
               onChange={(e) => setInspectorName(e.target.value)}
-              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg disabled:bg-slate-100"
-            />
+              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white disabled:bg-slate-100"
+            >
+              {INSPECTOR_OPTIONS.map((name) => (
+                <option key={name} value={name}>
+                  {name}
+                </option>
+              ))}
+            </select>
           </div>
         </div>
 

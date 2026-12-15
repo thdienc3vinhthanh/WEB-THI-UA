@@ -45,12 +45,12 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'dashboard', label: 'Trang chủ', icon: Home },
   { id: 'violations', label: 'Điểm danh và vi phạm', icon: ClipboardCheck, requiresAuth: true },
   { id: 'lesson_book', label: 'Sổ đầu bài', icon: BookOpen, requiresAuth: true },
-  { id: 'cleaning', label: 'Vệ sinh trường lớp', icon: Sparkles, requiresAuth: true },
+  { id: 'cleaning', label: 'Vệ sinh - LĐ tình nguyện', icon: Sparkles, requiresAuth: true },
   { id: 'activities', label: 'Phong trào và hội thi', icon: Flag },
   { id: 'weekly_summary', label: 'Thi đua tuần', icon: Award },
   { id: 'student_lookup', label: 'Tra cứu học sinh', icon: Search, requiresAuth: true },
   { id: 'reports', label: 'Báo cáo, thống kê', icon: BarChart3 },
-  { id: 'excel', label: 'Xuất file Excel', icon: FileSpreadsheet, requiresAuth: true },
+  { id: 'excel', label: 'Xuất file Excel', icon: FileSpreadsheet },
   { id: 'students', label: 'Danh sách học sinh', icon: Users, requiresAuth: true },
   { id: 'classes', label: 'Quản lý lớp học', icon: School },
   { id: 'settings', label: 'Cài đặt hệ thống', icon: Settings, adminOnly: true },
@@ -212,7 +212,7 @@ export function Layout({ activeNav, onNavigate, children }: LayoutProps) {
               type="button"
               onClick={() => {
                 setNormalModeForced(true);
-                if (activeNav !== 'dashboard' && activeNav !== 'weekly_summary' && activeNav !== 'activities' && activeNav !== 'reports' && activeNav !== 'classes') {
+                if (activeNav !== 'dashboard' && activeNav !== 'weekly_summary' && activeNav !== 'activities' && activeNav !== 'reports' && activeNav !== 'classes' && activeNav !== 'excel') {
                   onNavigate('dashboard');
                 }
               }}

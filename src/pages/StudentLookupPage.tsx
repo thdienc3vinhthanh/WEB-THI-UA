@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { FileSpreadsheet, Search, User } from 'lucide-react';
 import { AccessGate } from '../components/AccessGate';
+import { DateInputWithDay } from '../components/DateInputWithDay';
 import { useApp } from '../contexts/AppContext';
 import { exportViolationsExcel } from '../services/excelExport';
 import { GradeLevel, Student } from '../types';
@@ -220,8 +221,7 @@ export function StudentLookupPage() {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-slate-600 mb-1">Từ ngày</label>
-                  <input
-                    type="date"
+                  <DateInputWithDay
                     value={fromDate}
                     onChange={(e) => setFromDate(e.target.value)}
                     className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
@@ -229,8 +229,7 @@ export function StudentLookupPage() {
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-600 mb-1">Đến ngày</label>
-                  <input
-                    type="date"
+                  <DateInputWithDay
                     value={toDate}
                     onChange={(e) => setToDate(e.target.value)}
                     className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
