@@ -5,7 +5,16 @@ import { DateInputWithDay } from '../components/DateInputWithDay';
 import { useApp } from '../contexts/AppContext';
 import { upsertDocument } from '../services/firestoreService';
 import { CleaningCategory, CleaningRecord, CleaningStatus } from '../types';
-import { findWeekForDate, formatDateDDMMYYYY, getTodayISO_VN, makeSafeId } from '../utils/vietnamese';
+import {
+  addDaysISO,
+  buildCompetitionWeekDays,
+  findWeekForDate,
+  formatDateDDMMYYYY,
+  getDayOfWeekNumber,
+  getFullDayLabelVN,
+  getTodayISO_VN,
+  makeSafeId,
+} from '../utils/vietnamese';
 
 const INSPECTOR_OPTIONS = ['Đỗ Công Hoàn', 'Trương Hữu Điền', 'Trần Quốc Việt'] as const;
 
@@ -32,6 +41,8 @@ export function CleaningPage() {
     classes,
     weeks,
     cleaningRecords,
+    settings,
+    ensureHistoricalLoaded,
     showToast,
   } = useApp();
 
@@ -44,22 +55,85 @@ export function CleaningPage() {
   const [drafts, setDrafts] = useState<Record<string, CleaningDraft>>({});
   const [saving, setSaving] = useState(false);
 
-  const detectedWeek = useMemo(
-    () => findWeekForDate(date, weeks) || weeks[weeks.length - 1],
-    [date, weeks]
+  const [selectedWeekId, setSelectedWeekId] = useState<string>('');
+
+  const sortedWeeks = useMemo(
+    () => [...weeks].sort((a, b) => a.weekNumber - b.weekNumber),
+    [weeks]
   );
+
+  const detectedWeek = useMemo(() => {
+    if (selectedWeekId) {
+      const explicit = weeks.find((w) => w.id === selectedWeekId);
+      if (explicit) return explicit;
+    }
+    return findWeekForDate(date, weeks) || sortedWeeks[sortedWeeks.length - 1];
+  }, [selectedWeekId, date, weeks, sortedWeeks]);
+
+  useEffect(() => {
+    const activeId = settings.activeWeekId || 'week_15';
+    if (detectedWeek && detectedWeek.id !== activeId) {
+      void ensureHistoricalLoaded();
+    }
+  }, [detectedWeek, settings.activeWeekId, ensureHistoricalLoaded]);
+
+  const handleSelectWeek = (weekId: string) => {
+    setSelectedWeekId(weekId);
+    const target = weeks.find((w) => w.id === weekId);
+    if (!target) return;
+    const isAlreadyInWeek =
+      target.activeDays?.includes(date) ||
+      (date >= target.startDate && date <= target.endDate);
+    if (!isAlreadyInWeek) {
+      const nextDate = target.activeDays?.[0] || target.startDate;
+      if (nextDate) setDate(nextDate);
+    }
+  };
+
+  const weekQuickDays = useMemo(() => {
+    let days: string[] = [];
+    if (detectedWeek) {
+      days =
+        detectedWeek.activeDays && detectedWeek.activeDays.length > 0
+          ? [...detectedWeek.activeDays]
+          : buildCompetitionWeekDays(detectedWeek.startDate, detectedWeek.endDate).activeDays;
+    } else if (/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      const dow = getDayOfWeekNumber(date);
+      const offsetToFri = dow >= 5 ? -(dow - 5) : -(dow + 2);
+      const friISO = addDaysISO(date, offsetToFri);
+      days = buildCompetitionWeekDays(friISO).activeDays;
+    }
+    return days.map((iso) => ({
+      iso,
+      dayUpper: getFullDayLabelVN(iso).toUpperCase(),
+      formattedDate: formatDateDDMMYYYY(iso),
+      isHoliday: Boolean(detectedWeek?.holidays?.includes(iso)),
+    }));
+  }, [detectedWeek, date]);
+
+  const hasCleaningResultOnDate = (isoDate?: string) => {
+    if (!isoDate) return false;
+    return cleaningRecords.some(
+      (r) =>
+        !r.deleted &&
+        r.date === isoDate &&
+        r.category === category &&
+        r.status !== 'not_checked'
+    );
+  };
 
   const ensuredDefaultPts = useMemo(() => {
     if (category === 'flowerbed') return detectedWeek?.flowerbedPointsEnsured ?? 10;
     if (category === 'weekend_cleaning') return detectedWeek?.cleaningPointsEnsured ?? 10;
     if (category === 'volunteer_labor') return 10;
-    return 5;
+    if (category === 'classroom') return 0;
+    return 0;
   }, [category, detectedWeek]);
 
   const notEnsuredDefaultPts = useMemo(() => {
     if (category === 'flowerbed') return detectedWeek?.flowerbedPointsNotEnsured ?? -10;
     if (category === 'weekend_cleaning') return detectedWeek?.cleaningPointsNotEnsured ?? -10;
-    if (category === 'volunteer_labor') return -10;
+    if (category === 'volunteer_labor') return 0;
     return -5;
   }, [category, detectedWeek]);
 
@@ -199,8 +273,8 @@ export function CleaningPage() {
               <span>Không tự động xem "Chưa kiểm tra" là "Đảm bảo"</span>
             </div>
             <h2 className="text-lg font-bold text-slate-900">Quản lý Vệ sinh - LĐ tình nguyện</h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              {detectedWeek ? `${detectedWeek.name} · ` : ''}Mức điểm hiện tại: Đảm bảo ({ensuredDefaultPts >= 0 ? `+${ensuredDefaultPts}` : ensuredDefaultPts}đ) / Chưa đảm bảo ({notEnsuredDefaultPts}đ)
+            <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+              {detectedWeek ? `${detectedWeek.name} · ` : ''}Mức điểm hiện tại: Đảm bảo ({ensuredDefaultPts > 0 ? `+${ensuredDefaultPts}` : ensuredDefaultPts}đ) / {category === 'volunteer_labor' ? 'Không đảm bảo' : 'Chưa đảm bảo'} ({notEnsuredDefaultPts}đ)
             </p>
           </div>
 
@@ -217,15 +291,91 @@ export function CleaningPage() {
           )}
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">Ngày kiểm tra</label>
+        <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-3">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <label
+                htmlFor="cleaning-week-select"
+                className="text-xs font-bold text-slate-800 whitespace-nowrap"
+              >
+                Ngày kiểm tra
+              </label>
+              {sortedWeeks.length > 0 && (
+                <select
+                  id="cleaning-week-select"
+                  value={detectedWeek?.id || ''}
+                  onChange={(e) => handleSelectWeek(e.target.value)}
+                  className="px-2.5 py-1.5 text-xs font-bold text-blue-800 bg-white border border-blue-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                >
+                  {sortedWeeks.map((w) => (
+                    <option key={w.id} value={w.id}>
+                      {w.name} ({formatDateDDMMYYYY(w.startDate)} – {formatDateDDMMYYYY(w.endDate)})
+                      {w.status === 'finalized' ? ' · Đã khóa' : ''}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
             <DateInputWithDay
               value={date}
-              onChange={(e) => setDate(e.target.value)}
-              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+              dayLabelClassName={`shrink-0 whitespace-nowrap text-xs font-bold ${
+                hasCleaningResultOnDate(date) ? 'text-red-600' : 'text-slate-700'
+              }`}
+              onChange={(e) => {
+                const nextDate = e.target.value;
+                setDate(nextDate);
+                const matched = findWeekForDate(nextDate, weeks);
+                if (matched) setSelectedWeekId(matched.id);
+              }}
+              className="px-3 py-1.5 text-sm bg-white border border-slate-300 rounded-lg"
             />
           </div>
+
+          {weekQuickDays.length > 0 && (
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+              {weekQuickDays.map((d) => {
+                const isSelected = date === d.iso;
+                const hasResultOnDay = hasCleaningResultOnDate(d.iso);
+                return (
+                  <button
+                    key={d.iso}
+                    type="button"
+                    onClick={() => setDate(d.iso)}
+                    title={
+                      hasResultOnDay
+                        ? `Đã có kết quả kiểm tra ngày ${d.formattedDate}`
+                        : `Chưa có kết quả kiểm tra ngày ${d.formattedDate}`
+                    }
+                    className={`px-2.5 py-2 rounded-lg border text-center transition-colors tabular-nums ${
+                      isSelected
+                        ? hasResultOnDay
+                          ? 'bg-blue-100 text-red-600 border-2 border-blue-700 shadow-xs'
+                          : 'bg-blue-700 text-white border-2 border-blue-700 shadow-xs'
+                        : hasResultOnDay
+                        ? 'bg-red-50/70 text-red-600 border-red-300 hover:bg-red-100/70'
+                        : 'bg-white text-slate-700 border-slate-300 hover:bg-blue-50 hover:border-blue-300'
+                    }`}
+                  >
+                    <div className="text-[11px] font-bold tracking-tight whitespace-nowrap">
+                      {d.dayUpper} ({d.formattedDate})
+                    </div>
+                    {d.isHoliday && (
+                      <div
+                        className={`text-[10px] mt-0.5 ${
+                          isSelected && !hasResultOnDay ? 'text-blue-100' : 'text-amber-600'
+                        }`}
+                      >
+                        Ngày nghỉ
+                      </div>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1">Nội dung kiểm tra</label>
             <select
@@ -309,7 +459,11 @@ export function CleaningPage() {
                         {(
                           [
                             { val: 'ensured', label: 'Đảm bảo', activeCls: 'bg-emerald-600 text-white border-emerald-600' },
-                            { val: 'not_ensured', label: 'Chưa đảm bảo', activeCls: 'bg-red-600 text-white border-red-600' },
+                            {
+                              val: 'not_ensured',
+                              label: category === 'volunteer_labor' ? 'Không đảm bảo' : 'Chưa đảm bảo',
+                              activeCls: 'bg-red-600 text-white border-red-600',
+                            },
                             { val: 'not_checked', label: 'Chưa kiểm tra', activeCls: 'bg-slate-700 text-white border-slate-700' },
                           ] as const
                         ).map((opt) => (

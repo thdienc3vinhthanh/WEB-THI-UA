@@ -78,10 +78,18 @@ export function SettingsPage() {
     students,
     violations,
     auditLogs,
+    ensureHistoricalLoaded,
+    refreshStudents,
     showToast,
   } = useApp();
 
   const [tab, setTab] = useState<SettingsTab>('weeks');
+
+  useEffect(() => {
+    if (tab === 'import_excel' || tab === 'backup') {
+      void ensureHistoricalLoaded();
+    }
+  }, [tab, ensureHistoricalLoaded]);
 
   // Week creation form
   const [wkNumber, setWkNumber] = useState((weeks[weeks.length - 1]?.weekNumber || 15) + 1);
@@ -2342,7 +2350,11 @@ export function SettingsPage() {
                     </span>
                     <button
                       type="button"
-                      onClick={() => restoreDocument('students', s.id, `Khôi phục học sinh ${s.fullName}`)}
+                      onClick={async () => {
+                        await restoreDocument('students', s.id, `Khôi phục học sinh ${s.fullName}`);
+                        await refreshStudents();
+                        showToast(`Đã khôi phục học sinh ${s.fullName}.`);
+                      }}
                       className="inline-flex items-center gap-1 px-2.5 py-1 bg-emerald-50 text-emerald-700 font-semibold rounded"
                     >
                       <RotateCcw className="w-3 h-3" />

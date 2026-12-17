@@ -23,6 +23,8 @@ export function ClearClassDataModal({
     participations,
     bonusRecords,
     weeklyResults,
+    refreshStudents,
+    refreshAllData,
     showToast,
   } = useApp();
 
@@ -170,6 +172,12 @@ export function ClearClassDataModal({
         const selectedSet = new Set(selectedClassIds);
         const remainingStudents = students.filter((s) => !selectedSet.has(s.classId));
         await syncClassStudentCounts(classes, remainingStudents);
+      }
+      if (clearStudents) {
+        await refreshStudents();
+      }
+      if (clearCompetitionData) {
+        await refreshAllData();
       }
 
       showToast(

@@ -222,10 +222,11 @@ service cloud.firestore {
 
     function isValidViolation(data) {
       return data.keys().hasAll(['date', 'weekId', 'session', 'grade', 'classId', 'className', 'studentName', 'violationTypeName', 'count', 'pointsPerUnit', 'totalPoints', 'recordedByUid']) &&
-        data.keys().hasOnly(['date', 'weekId', 'session', 'grade', 'classId', 'className', 'studentId', 'studentCode', 'studentName', 'violationTypeId', 'violationTypeName', 'count', 'pointsPerUnit', 'totalPoints', 'notes', 'recordedByUid', 'recordedByName', 'source', 'needsConfirmation', 'rawText', 'includedInDayTotal', 'deleted', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['date', 'weekId', 'session', 'isOffSession', 'grade', 'classId', 'className', 'studentId', 'studentCode', 'studentName', 'violationTypeId', 'violationTypeName', 'count', 'pointsPerUnit', 'totalPoints', 'notes', 'recordedByUid', 'recordedByName', 'source', 'needsConfirmation', 'rawText', 'includedInDayTotal', 'deleted', 'createdAt', 'updatedAt']) &&
         isBoundedString(data.date, 8, 20) &&
         isValidId(data.weekId) &&
         data.session in ['morning', 'afternoon'] &&
+        (!('isOffSession' in data) || data.isOffSession is bool) &&
         isValidGrade(data.grade) &&
         isValidId(data.classId) &&
         isBoundedString(data.className, 1, 20) &&

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { FileSpreadsheet, Search, User } from 'lucide-react';
 import { AccessGate } from '../components/AccessGate';
 import { DateInputWithDay } from '../components/DateInputWithDay';
@@ -16,7 +16,12 @@ export function StudentLookupPage() {
     violations,
     weeks,
     settings,
+    ensureHistoricalLoaded,
   } = useApp();
+
+  useEffect(() => {
+    void ensureHistoricalLoaded();
+  }, [ensureHistoricalLoaded]);
 
   const isAdmin = effectiveRole === 'admin';
   const [gradeFilter, setGradeFilter] = useState<'all' | GradeLevel>('all');

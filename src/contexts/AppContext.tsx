@@ -1,6 +1,19 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, User } from 'firebase/auth';
-import { collection, doc, getDoc, getDocs, limit, onSnapshot, query, where } from 'firebase/firestore';
+import {
+  collection,
+  doc,
+  DocumentData,
+  getDoc,
+  getDocFromCache,
+  getDocs,
+  getDocsFromCache,
+  limit,
+  onSnapshot,
+  Query,
+  query,
+  where,
+} from 'firebase/firestore';
 import {
   BOOTSTRAP_ADMIN_EMAIL,
   DEFAULT_31_CLASSES,
@@ -36,12 +49,21 @@ import {
   auth,
   db,
   handleFirestoreError,
+  isQuotaExceededError,
   OperationType,
   reloadCurrentUserSession,
   signOutUser,
   testConnection,
 } from '../services/firebase';
 import { bootstrapSchoolDataIfEmpty, resolveOrCreateUserAccount, syncDefaultWeeklyThemes } from '../services/firestoreService';
+
+function mergeDocsById<T extends { id: string }>(historical: T[], live: T[]): T[] {
+  if (historical.length === 0) return live;
+  const map = new Map<string, T>();
+  for (const item of historical) map.set(item.id, item);
+  for (const item of live) map.set(item.id, item);
+  return Array.from(map.values());
+}
 
 interface AppContextValue {
   authReady: boolean;
@@ -54,6 +76,11 @@ interface AppContextValue {
   isOwnerAdmin: boolean;
   assignedClassIds: string[];
   loadingData: boolean;
+  quotaError: boolean;
+  historicalLoaded: boolean;
+  loadingHistorical: boolean;
+  ensureHistoricalLoaded: () => Promise<void>;
+  refreshStudents: () => Promise<void>;
   toast: { type: 'success' | 'error' | 'info'; message: string } | null;
   showToast: (message: string, type?: 'success' | 'error' | 'info') => void;
   logout: () => Promise<void>;
@@ -93,6 +120,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [userAccount, setUserAccount] = useState<UserAccount | null>(null);
   const [isNormalModeForced, setNormalModeForced] = useState(false);
   const [loadingData, setLoadingData] = useState(true);
+  const [quotaError, setQuotaError] = useState(false);
+  const [historicalLoaded, setHistoricalLoaded] = useState(false);
+  const [loadingHistorical, setLoadingHistorical] = useState(false);
   const [toast, setToast] = useState<{ type: 'success' | 'error' | 'info'; message: string } | null>(null);
 
   const [settings, setSettings] = useState<SettingPublic>(DEFAULT_PUBLIC_SETTINGS);
@@ -105,11 +135,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [weeklyResults, setWeeklyResults] = useState<WeeklyResult[]>([]);
 
   const [students, setStudents] = useState<Student[]>([]);
-  const [violations, setViolations] = useState<ViolationRecord[]>([]);
-  const [lessonRecords, setLessonRecords] = useState<LessonRecord[]>([]);
-  const [cleaningRecords, setCleaningRecords] = useState<CleaningRecord[]>([]);
-  const [participations, setParticipations] = useState<ActivityParticipation[]>([]);
-  const [bonusRecords, setBonusRecords] = useState<BonusRecord[]>([]);
+  const [liveViolations, setLiveViolations] = useState<ViolationRecord[]>([]);
+  const [histViolations, setHistViolations] = useState<ViolationRecord[]>([]);
+  const [liveLessonRecords, setLiveLessonRecords] = useState<LessonRecord[]>([]);
+  const [histLessonRecords, setHistLessonRecords] = useState<LessonRecord[]>([]);
+  const [liveCleaningRecords, setLiveCleaningRecords] = useState<CleaningRecord[]>([]);
+  const [histCleaningRecords, setHistCleaningRecords] = useState<CleaningRecord[]>([]);
+  const [liveParticipations, setLiveParticipations] = useState<ActivityParticipation[]>([]);
+  const [histParticipations, setHistParticipations] = useState<ActivityParticipation[]>([]);
+  const [liveBonusRecords, setLiveBonusRecords] = useState<BonusRecord[]>([]);
+  const [histBonusRecords, setHistBonusRecords] = useState<BonusRecord[]>([]);
   const [teachers, setTeachers] = useState<Teacher[]>([]);
   const [users, setUsers] = useState<UserAccount[]>([]);
   const [staffInvites, setStaffInvites] = useState<StaffInvite[]>([]);
@@ -119,6 +154,94 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const themesLoadedFromDbRef = useRef(false);
   const autoSyncedThemesRef = useRef(false);
   const hasSettingsInDbRef = useRef(false);
+  const studentsLoadedRef = useRef(false);
+  const historicalLoadedRef = useRef(false);
+  const historicalPromiseRef = useRef<Promise<void> | null>(null);
+
+  const violations = useMemo(
+    () => mergeDocsById(histViolations, liveViolations),
+    [histViolations, liveViolations]
+  );
+  const lessonRecords = useMemo(
+    () => mergeDocsById(histLessonRecords, liveLessonRecords),
+    [histLessonRecords, liveLessonRecords]
+  );
+  const cleaningRecords = useMemo(
+    () => mergeDocsById(histCleaningRecords, liveCleaningRecords),
+    [histCleaningRecords, liveCleaningRecords]
+  );
+  const participations = useMemo(
+    () => mergeDocsById(histParticipations, liveParticipations),
+    [histParticipations, liveParticipations]
+  );
+  const bonusRecords = useMemo(
+    () => mergeDocsById(histBonusRecords, liveBonusRecords),
+    [histBonusRecords, liveBonusRecords]
+  );
+
+  const activeWeekId = useMemo(
+    () =>
+      settings.activeWeekId ||
+      weeks.find((w) => w.status === 'in_progress')?.id ||
+      weeks[weeks.length - 1]?.id ||
+      'week_15',
+    [settings.activeWeekId, weeks]
+  );
+
+  const fetchQueryWithCacheFallback = useCallback(
+    async <T extends { id: string }>(q: Query<DocumentData>): Promise<T[]> => {
+      try {
+        const snap = await getDocs(q);
+        return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Record<string, unknown>) }) as T);
+      } catch (err) {
+        if (isQuotaExceededError(err)) {
+          setQuotaError(true);
+          try {
+            const cacheSnap = await getDocsFromCache(q);
+            return cacheSnap.docs.map(
+              (d) => ({ id: d.id, ...(d.data() as Record<string, unknown>) }) as T
+            );
+          } catch {
+            return [];
+          }
+        }
+        throw err;
+      }
+    },
+    []
+  );
+
+  const handleListenerError = useCallback(
+    (
+      err: unknown,
+      op: OperationType,
+      path: string,
+      fallbackQuery?: Query<DocumentData>,
+      onFallbackDocs?: (docs: Array<{ id: string } & Record<string, unknown>>) => void
+    ) => {
+      if (isQuotaExceededError(err)) {
+        setQuotaError(true);
+        setLoadingData(false);
+        console.warn(`Firestore quota exceeded while listening to ${path}`);
+        if (fallbackQuery && onFallbackDocs) {
+          void getDocsFromCache(fallbackQuery)
+            .then((cacheSnap) => {
+              if (!cacheSnap.empty) {
+                onFallbackDocs(
+                  cacheSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Record<string, unknown>) }))
+                );
+              }
+            })
+            .catch(() => {
+              // ignore cache miss
+            });
+        }
+        return;
+      }
+      handleFirestoreError(err, op, path);
+    },
+    []
+  );
 
   const showToast = useCallback((message: string, type: 'success' | 'error' | 'info' = 'success') => {
     setToast({ message, type });
@@ -208,7 +331,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   }, [authReady, effectiveRole, weeklyThemes, weeks]);
 
-  // Subscribe to Public Collections (safe for all users including anonymous Normal Mode)
+  // Subscribe to Public Config & Small Metadata Collections
   useEffect(() => {
     if (!authReady) return;
     setLoadingData(true);
@@ -221,21 +344,42 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           setSettings({ id: snap.id, ...(snap.data() as Omit<SettingPublic, 'id'>) });
         }
       },
-      (err) => console.warn('Settings read warning:', err)
+      (err) => {
+        if (isQuotaExceededError(err)) {
+          setQuotaError(true);
+          setLoadingData(false);
+          void getDocFromCache(doc(db, 'settings', 'public_config'))
+            .then((cacheSnap) => {
+              if (cacheSnap.exists()) {
+                hasSettingsInDbRef.current = true;
+                setSettings({ id: cacheSnap.id, ...(cacheSnap.data() as Omit<SettingPublic, 'id'>) });
+              }
+            })
+            .catch(() => {
+              // ignore cache miss
+            });
+        }
+        console.warn('Settings read warning:', err);
+      }
     );
 
+    const qYears = query(collection(db, 'school_years'), limit(30));
     const unsubYears = onSnapshot(
-      query(collection(db, 'school_years'), limit(30)),
+      qYears,
       (snap) => {
         if (!snap.empty) {
           setSchoolYears(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SchoolYear, 'id'>) })));
         }
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'school_years')
+      (err) =>
+        handleListenerError(err, OperationType.LIST, 'school_years', qYears, (docs) =>
+          setSchoolYears(docs as unknown as SchoolYear[])
+        )
     );
 
+    const qClasses = query(collection(db, 'classes'), limit(60));
     const unsubClasses = onSnapshot(
-      query(collection(db, 'classes'), limit(60)),
+      qClasses,
       (snap) => {
         if (!snap.empty) {
           const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SchoolClass, 'id'>) }));
@@ -243,11 +387,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           setClasses(list);
         }
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'classes')
+      (err) =>
+        handleListenerError(err, OperationType.LIST, 'classes', qClasses, (docs) => {
+          const list = [...(docs as unknown as SchoolClass[])];
+          list.sort((a, b) => (a.order || 99) - (b.order || 99) || a.name.localeCompare(b.name));
+          setClasses(list);
+        })
     );
 
+    const qWeeks = query(collection(db, 'weeks'), limit(100));
     const unsubWeeks = onSnapshot(
-      query(collection(db, 'weeks'), limit(100)),
+      qWeeks,
       (snap) => {
         if (!snap.empty || hasSettingsInDbRef.current) {
           const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<CompetitionWeek, 'id'>) }));
@@ -255,11 +405,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           setWeeks(list);
         }
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'weeks')
+      (err) =>
+        handleListenerError(err, OperationType.LIST, 'weeks', qWeeks, (docs) => {
+          const list = [...(docs as unknown as CompetitionWeek[])];
+          list.sort((a, b) => a.weekNumber - b.weekNumber);
+          setWeeks(list);
+        })
     );
 
+    const qThemes = query(collection(db, 'weekly_themes'), limit(100));
     const unsubThemes = onSnapshot(
-      query(collection(db, 'weekly_themes'), limit(100)),
+      qThemes,
       (snap) => {
         if (!snap.empty || hasSettingsInDbRef.current) {
           const list = snap.docs
@@ -270,11 +426,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           themesLoadedFromDbRef.current = true;
         }
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'weekly_themes')
+      (err) =>
+        handleListenerError(err, OperationType.LIST, 'weekly_themes', qThemes, (docs) => {
+          const list = (docs as unknown as WeeklyTheme[])
+            .filter((t) => !t.deleted)
+            .sort((a, b) => a.id.localeCompare(b.id));
+          setWeeklyThemes(list);
+        })
     );
 
+    const qVTypes = query(collection(db, 'violation_types'), limit(100));
     const unsubVTypes = onSnapshot(
-      query(collection(db, 'violation_types'), limit(100)),
+      qVTypes,
       (snap) => {
         if (!snap.empty || hasSettingsInDbRef.current) {
           const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ViolationType, 'id'>) }));
@@ -282,16 +445,25 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           setViolationTypes(list);
         }
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'violation_types')
+      (err) =>
+        handleListenerError(err, OperationType.LIST, 'violation_types', qVTypes, (docs) => {
+          const list = [...(docs as unknown as ViolationType[])];
+          list.sort((a, b) => (a.order || 99) - (b.order || 99));
+          setViolationTypes(list);
+        })
     );
 
+    const qActivities = query(collection(db, 'activities'), limit(200));
     const unsubActivities = onSnapshot(
-      query(collection(db, 'activities'), limit(200)),
+      qActivities,
       (snap) => {
         setActivities(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Activity, 'id'>) })));
         setLoadingData(false);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'activities')
+      (err) =>
+        handleListenerError(err, OperationType.LIST, 'activities', qActivities, (docs) =>
+          setActivities(docs as unknown as Activity[])
+        )
     );
 
     return () => {
@@ -303,77 +475,158 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       unsubVTypes();
       unsubActivities();
     };
-  }, [authReady]);
+  }, [authReady, handleListenerError]);
 
-  // Subscribe to Weekly Results (all weeks including provisional results for Mục 6 & Mục 9)
+  // One-time load for Weekly Results (avoids keeping heavy live listener open across reloads)
   useEffect(() => {
     if (!authReady) return;
-    return onSnapshot(
-      query(collection(db, 'weekly_results'), limit(3000)),
-      (snap) => {
-        setWeeklyResults(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<WeeklyResult, 'id'>) })));
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'weekly_results')
-    );
-  }, [authReady]);
+    let active = true;
+    void fetchQueryWithCacheFallback<WeeklyResult>(query(collection(db, 'weekly_results'), limit(3000)))
+      .then((list) => {
+        if (active && list.length > 0) setWeeklyResults(list);
+      })
+      .catch((err) => {
+        if (!isQuotaExceededError(err)) {
+          handleFirestoreError(err, OperationType.LIST, 'weekly_results');
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [authReady, fetchQueryWithCacheFallback]);
 
-  // Subscribe to Emulation & Discipline Transparency Collections (needed for Bình thường provisional ranking & full Excel exports)
+  // Load Students once per session ONLY when signed in (or on explicit historical/export load)
+  const refreshStudents = useCallback(async () => {
+    try {
+      const list = await fetchQueryWithCacheFallback<Student>(
+        query(collection(db, 'students'), limit(2500))
+      );
+      setStudents(list);
+      studentsLoadedRef.current = true;
+    } catch (err) {
+      if (!isQuotaExceededError(err)) {
+        handleFirestoreError(err, OperationType.LIST, 'students');
+      }
+    }
+  }, [fetchQueryWithCacheFallback]);
+
   useEffect(() => {
-    if (!authReady) return;
+    if (!authReady || effectiveRole === 'public' || studentsLoadedRef.current) return;
+    void refreshStudents();
+  }, [authReady, effectiveRole, refreshStudents]);
+
+  // Subscribe ONLY to the active week for high-volume collections (cuts startup reads by ~90%)
+  useEffect(() => {
+    if (!authReady || !activeWeekId) return;
     const unsubs: Array<() => void> = [];
 
+    const qViol = query(collection(db, 'violations'), where('weekId', '==', activeWeekId), limit(2000));
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'students'), limit(2500)),
-        (snap) => setStudents(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Student, 'id'>) }))),
-        (err) => handleFirestoreError(err, OperationType.LIST, 'students')
+        qViol,
+        (snap) => setLiveViolations(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ViolationRecord, 'id'>) }))),
+        (err) =>
+          handleListenerError(err, OperationType.LIST, 'violations', qViol, (docs) =>
+            setLiveViolations(docs as unknown as ViolationRecord[])
+          )
       )
     );
 
+    const qLessons = query(collection(db, 'lesson_records'), where('weekId', '==', activeWeekId), limit(800));
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'violations'), limit(6000)),
-        (snap) => setViolations(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ViolationRecord, 'id'>) }))),
-        (err) => handleFirestoreError(err, OperationType.LIST, 'violations')
+        qLessons,
+        (snap) => setLiveLessonRecords(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<LessonRecord, 'id'>) }))),
+        (err) =>
+          handleListenerError(err, OperationType.LIST, 'lesson_records', qLessons, (docs) =>
+            setLiveLessonRecords(docs as unknown as LessonRecord[])
+          )
       )
     );
 
+    const qCleaning = query(collection(db, 'cleaning_records'), where('weekId', '==', activeWeekId), limit(1000));
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'lesson_records'), limit(5000)),
-        (snap) => setLessonRecords(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<LessonRecord, 'id'>) }))),
-        (err) => handleFirestoreError(err, OperationType.LIST, 'lesson_records')
+        qCleaning,
+        (snap) => setLiveCleaningRecords(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<CleaningRecord, 'id'>) }))),
+        (err) =>
+          handleListenerError(err, OperationType.LIST, 'cleaning_records', qCleaning, (docs) =>
+            setLiveCleaningRecords(docs as unknown as CleaningRecord[])
+          )
       )
     );
 
+    const qPart = query(collection(db, 'activity_participation'), where('weekId', '==', activeWeekId), limit(600));
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'cleaning_records'), limit(4000)),
-        (snap) => setCleaningRecords(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<CleaningRecord, 'id'>) }))),
-        (err) => handleFirestoreError(err, OperationType.LIST, 'cleaning_records')
+        qPart,
+        (snap) => setLiveParticipations(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ActivityParticipation, 'id'>) }))),
+        (err) =>
+          handleListenerError(err, OperationType.LIST, 'activity_participation', qPart, (docs) =>
+            setLiveParticipations(docs as unknown as ActivityParticipation[])
+          )
       )
     );
 
+    const qBonus = query(collection(db, 'bonus_records'), where('weekId', '==', activeWeekId), limit(600));
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'activity_participation'), limit(2000)),
-        (snap) => setParticipations(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ActivityParticipation, 'id'>) }))),
-        (err) => handleFirestoreError(err, OperationType.LIST, 'activity_participation')
-      )
-    );
-
-    unsubs.push(
-      onSnapshot(
-        query(collection(db, 'bonus_records'), limit(3000)),
-        (snap) => setBonusRecords(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<BonusRecord, 'id'>) }))),
-        (err) => handleFirestoreError(err, OperationType.LIST, 'bonus_records')
+        qBonus,
+        (snap) => setLiveBonusRecords(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<BonusRecord, 'id'>) }))),
+        (err) =>
+          handleListenerError(err, OperationType.LIST, 'bonus_records', qBonus, (docs) =>
+            setLiveBonusRecords(docs as unknown as BonusRecord[])
+          )
       )
     );
 
     return () => {
       unsubs.forEach((fn) => fn());
     };
-  }, [authReady]);
+  }, [authReady, activeWeekId, handleListenerError]);
+
+  // Lazy-load full historical weeks once per session when Reports, Excel Export, Lookup, or non-active weeks are opened
+  const ensureHistoricalLoaded = useCallback(async () => {
+    if (historicalLoadedRef.current) return;
+    if (historicalPromiseRef.current) return historicalPromiseRef.current;
+
+    const task = (async () => {
+      setLoadingHistorical(true);
+      try {
+        const [vList, lList, cList, pList, bList, sList] = await Promise.all([
+          fetchQueryWithCacheFallback<ViolationRecord>(query(collection(db, 'violations'), limit(6000))),
+          fetchQueryWithCacheFallback<LessonRecord>(query(collection(db, 'lesson_records'), limit(5000))),
+          fetchQueryWithCacheFallback<CleaningRecord>(query(collection(db, 'cleaning_records'), limit(4000))),
+          fetchQueryWithCacheFallback<ActivityParticipation>(query(collection(db, 'activity_participation'), limit(2000))),
+          fetchQueryWithCacheFallback<BonusRecord>(query(collection(db, 'bonus_records'), limit(3000))),
+          studentsLoadedRef.current
+            ? Promise.resolve<Student[] | null>(null)
+            : fetchQueryWithCacheFallback<Student>(query(collection(db, 'students'), limit(2500))),
+        ]);
+        setHistViolations(vList);
+        setHistLessonRecords(lList);
+        setHistCleaningRecords(cList);
+        setHistParticipations(pList);
+        setHistBonusRecords(bList);
+        if (sList !== null) {
+          setStudents(sList);
+          studentsLoadedRef.current = true;
+        }
+        historicalLoadedRef.current = true;
+        setHistoricalLoaded(true);
+      } catch (err) {
+        if (!isQuotaExceededError(err)) {
+          console.warn('Historical load warning:', err);
+        }
+      } finally {
+        setLoadingHistorical(false);
+        historicalPromiseRef.current = null;
+      }
+    })();
+
+    historicalPromiseRef.current = task;
+    return task;
+  }, [fetchQueryWithCacheFallback]);
 
   // Subscribe to Strictly Private Staff, Feedback, Account & Audit Collections ONLY when authenticated as Admin or GVCN
   useEffect(() => {
@@ -405,58 +658,85 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         onSnapshot(
           qFeedback,
           (snap) => setFeedbacks(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<TeacherFeedback, 'id'>) }))),
-          (err) => handleFirestoreError(err, OperationType.LIST, 'teacher_feedbacks')
+          (err) =>
+            handleListenerError(err, OperationType.LIST, 'teacher_feedbacks', qFeedback, (docs) =>
+              setFeedbacks(docs as unknown as TeacherFeedback[])
+            )
         )
       );
     }
 
     if (isAdm) {
+      const qTeachers = query(collection(db, 'teachers'), limit(200));
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'teachers'), limit(200)),
+          qTeachers,
           (snap) => setTeachers(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Teacher, 'id'>) }))),
-          (err) => handleFirestoreError(err, OperationType.LIST, 'teachers')
+          (err) =>
+            handleListenerError(err, OperationType.LIST, 'teachers', qTeachers, (docs) =>
+              setTeachers(docs as unknown as Teacher[])
+            )
         )
       );
       if (isOwnerAdmin) {
+        const qUsers = query(collection(db, 'users'), limit(200));
         unsubs.push(
           onSnapshot(
-            query(collection(db, 'users'), limit(200)),
+            qUsers,
             (snap) => setUsers(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<UserAccount, 'id'>) }))),
-            (err) => handleFirestoreError(err, OperationType.LIST, 'users')
+            (err) =>
+              handleListenerError(err, OperationType.LIST, 'users', qUsers, (docs) =>
+                setUsers(docs as unknown as UserAccount[])
+              )
           )
         );
+        const qInvites = query(collection(db, 'staff_invites'), limit(200));
         unsubs.push(
           onSnapshot(
-            query(collection(db, 'staff_invites'), limit(200)),
+            qInvites,
             (snap) => setStaffInvites(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<StaffInvite, 'id'>) }))),
-            (err) => handleFirestoreError(err, OperationType.LIST, 'staff_invites')
+            (err) =>
+              handleListenerError(err, OperationType.LIST, 'staff_invites', qInvites, (docs) =>
+                setStaffInvites(docs as unknown as StaffInvite[])
+              )
           )
         );
       } else {
         setUsers([]);
         setStaffInvites([]);
       }
+      const qAudit = query(collection(db, 'audit_logs'), limit(300));
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'audit_logs'), limit(300)),
+          qAudit,
           (snap) => {
             const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<AuditLog, 'id'>) }));
             list.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
             setAuditLogs(list);
           },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'audit_logs')
+          (err) =>
+            handleListenerError(err, OperationType.LIST, 'audit_logs', qAudit, (docs) => {
+              const list = [...(docs as unknown as AuditLog[])];
+              list.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+              setAuditLogs(list);
+            })
         )
       );
+      const qImports = query(collection(db, 'import_logs'), limit(100));
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'import_logs'), limit(100)),
+          qImports,
           (snap) => {
             const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ImportLog, 'id'>) }));
             list.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
             setImportLogs(list);
           },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'import_logs')
+          (err) =>
+            handleListenerError(err, OperationType.LIST, 'import_logs', qImports, (docs) => {
+              const list = [...(docs as unknown as ImportLog[])];
+              list.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+              setImportLogs(list);
+            })
         )
       );
     }
@@ -464,7 +744,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return () => {
       unsubs.forEach((fn) => fn());
     };
-  }, [authReady, effectiveRole, isOwnerAdmin, firebaseUser?.uid, assignedClassIds]);
+  }, [authReady, effectiveRole, isOwnerAdmin, firebaseUser?.uid, assignedClassIds, handleListenerError]);
 
   const logout = useCallback(async () => {
     await signOutUser();
@@ -474,13 +754,27 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, [showToast]);
 
   const refreshAllData = useCallback(async () => {
-    const snap = await getDoc(doc(db, 'settings', 'public_config'));
-    if (snap.exists()) {
-      setSettings({ id: snap.id, ...(snap.data() as Omit<SettingPublic, 'id'>) });
+    try {
+      const snap = await getDoc(doc(db, 'settings', 'public_config'));
+      if (snap.exists()) {
+        setSettings({ id: snap.id, ...(snap.data() as Omit<SettingPublic, 'id'>) });
+      }
+      const resList = await fetchQueryWithCacheFallback<WeeklyResult>(
+        query(collection(db, 'weekly_results'), limit(3000))
+      );
+      setWeeklyResults(resList);
+      if (historicalLoadedRef.current) {
+        historicalLoadedRef.current = false;
+        await ensureHistoricalLoaded();
+      }
+    } catch (err) {
+      if (isQuotaExceededError(err)) {
+        setQuotaError(true);
+      } else {
+        console.warn('refreshAllData warning:', err);
+      }
     }
-    const resSnap = await getDocs(query(collection(db, 'weekly_results'), limit(3000)));
-    setWeeklyResults(resSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<WeeklyResult, 'id'>) })));
-  }, []);
+  }, [fetchQueryWithCacheFallback, ensureHistoricalLoaded]);
 
   const refreshAuthSession = useCallback(async (): Promise<boolean> => {
     const verified = await reloadCurrentUserSession();
@@ -510,6 +804,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     isOwnerAdmin,
     assignedClassIds,
     loadingData,
+    quotaError,
+    historicalLoaded,
+    loadingHistorical,
+    ensureHistoricalLoaded,
+    refreshStudents,
     toast,
     showToast,
     logout,

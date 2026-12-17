@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { BarChart3, Flag, Sparkles } from 'lucide-react';
 import { DateInputWithDay } from '../components/DateInputWithDay';
 import { useApp } from '../contexts/AppContext';
@@ -21,7 +21,12 @@ export function ReportsPage() {
     activities,
     participations,
     settings,
+    ensureHistoricalLoaded,
   } = useApp();
+
+  useEffect(() => {
+    void ensureHistoricalLoaded();
+  }, [ensureHistoricalLoaded]);
 
   const [tab, setTab] = useState<'discipline' | 'cleaning' | 'movements'>('discipline');
   const [periodMode, setPeriodMode] = useState<PeriodMode>('week');

@@ -34,6 +34,7 @@ export function StudentsPage() {
     classes,
     students,
     settings,
+    refreshStudents,
     showToast,
   } = useApp();
 
@@ -163,6 +164,7 @@ export function StudentsPage() {
         ? students.map((s) => (s.id === id ? payload : s))
         : [...students, payload];
       await syncClassStudentCounts(classes, updatedList);
+      await refreshStudents();
       showToast(`Đã lưu học sinh ${cleanName}.`);
       setModalOpen(false);
     } catch (err) {
@@ -181,6 +183,7 @@ export function StudentsPage() {
       );
       const updated = students.map((s) => (s.id === deleteTarget.id ? { ...s, deleted: true } : s));
       await syncClassStudentCounts(classes, updated);
+      await refreshStudents();
       setSelectedStudentIds((prev) => prev.filter((id) => id !== deleteTarget.id));
       showToast(`Đã xóa học sinh ${deleteTarget.fullName} (có thể khôi phục trong Cài đặt).`);
       setDeleteTarget(null);
@@ -223,6 +226,7 @@ export function StudentsPage() {
       const deletedSet = new Set(selectedVisibleIds);
       const updated = students.map((s) => (deletedSet.has(s.id) ? { ...s, deleted: true } : s));
       await syncClassStudentCounts(classes, updated);
+      await refreshStudents();
       setSelectedStudentIds([]);
       setBulkDeleteConfirmOpen(false);
       showToast(
@@ -263,6 +267,7 @@ export function StudentsPage() {
         mergedMap.set(s.id, s);
       }
       await syncClassStudentCounts(classes, Array.from(mergedMap.values()));
+      await refreshStudents();
       showToast(`Đã nhập thành công ${validStudentsToImport.length} học sinh.`);
       setImportModalOpen(false);
     } catch (err) {

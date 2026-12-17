@@ -85,8 +85,8 @@ export function computeClassWeeklyResult(input: ClassWeeklyScoreInput): WeeklyRe
   );
   for (const b of classBonuses) {
     if (b.category === 'daily_adjustment') {
-      if (b.date && dayScores[b.date] !== undefined) {
-        dayScores[b.date] += b.points;
+      if (b.date) {
+        dayScores[b.date] = (dayScores[b.date] || 0) + b.points;
       }
       dailyViolationTotal += b.points;
     }
@@ -110,16 +110,24 @@ export function computeClassWeeklyResult(input: ClassWeeklyScoreInput): WeeklyRe
     .filter((c) => c.category === 'flowerbed')
     .reduce((acc, c) => acc + (c.status === 'not_checked' ? 0 : c.points), 0);
 
-  // Other cleaning categories (classroom, hallway, assigned_area, campus_landscape) go into daily or other
-  const dailyCleaningScore = classCleaning
-    .filter(
-      (c) =>
-        c.category !== 'weekend_cleaning' &&
-        c.category !== 'flowerbed' &&
-        c.category !== 'volunteer_labor' &&
-        c.status !== 'not_checked'
-    )
-    .reduce((acc, c) => acc + c.points, 0);
+  // Daily cleaning categories (classroom, hallway, assigned_area, campus_landscape) apply to dayScores & dailyViolationTotal
+  const dailyCleaningRecords = classCleaning.filter(
+    (c) =>
+      c.category !== 'weekend_cleaning' &&
+      c.category !== 'flowerbed' &&
+      c.category !== 'volunteer_labor' &&
+      c.status !== 'not_checked'
+  );
+  for (const c of dailyCleaningRecords) {
+    if (c.date) {
+      if (dayScores[c.date] !== undefined) {
+        dayScores[c.date] += c.points;
+      } else {
+        dayScores[c.date] = (dayScores[c.date] || 0) + c.points;
+      }
+    }
+    dailyViolationTotal += c.points;
+  }
 
   // 4. Volunteer labor (bonus records + cleaning module's volunteer_labor category)
   const volunteerBonusScore = classBonuses
@@ -130,10 +138,13 @@ export function computeClassWeeklyResult(input: ClassWeeklyScoreInput): WeeklyRe
     .reduce((acc, c) => acc + c.points, 0);
   const volunteerScore = volunteerBonusScore + volunteerCleaningScore;
 
-  // 5. Movements / Activities
-  const classParticipations = participations.filter(
-    (p) => !p.deleted && p.weekId === week.id && p.classId === cls.id
-  );
+  // 5. Movements / Activities (Week 15 has no movement activities)
+  const isWeek15 = week.id === 'week_15' || week.weekNumber === 15;
+  const classParticipations = isWeek15
+    ? []
+    : participations.filter(
+        (p) => !p.deleted && p.weekId === week.id && p.classId === cls.id
+      );
   const movementScore = classParticipations.reduce((acc, p) => acc + (p.points || 0), 0);
 
   // 6. Weekly theme score
@@ -154,7 +165,7 @@ export function computeClassWeeklyResult(input: ClassWeeklyScoreInput): WeeklyRe
   const otherBonus = classBonuses
     .filter((b) => b.category === 'other')
     .reduce((acc, b) => acc + b.points, 0);
-  const otherScore = otherBonus + dailyCleaningScore;
+  const otherScore = otherBonus;
 
   // Total (NO artificial 0 or 200 cap!)
   const totalScore =

@@ -183,6 +183,7 @@
         "date": { "type": "string", "maxLength": 20 },
         "weekId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "session": { "type": "string", "enum": ["morning", "afternoon"] },
+        "isOffSession": { "type": "boolean" },
         "grade": { "type": "string", "enum": ["10", "11", "12"] },
         "classId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "className": { "type": "string", "maxLength": 20 },

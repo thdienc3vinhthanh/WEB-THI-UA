@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CalendarCheck,
@@ -56,8 +56,14 @@ export function HistoricalImportPanel() {
     bonusRecords,
     weeklyResults,
     importLogs,
+    ensureHistoricalLoaded,
+    refreshAllData,
     showToast,
   } = useApp();
+
+  useEffect(() => {
+    void ensureHistoricalLoaded();
+  }, [ensureHistoricalLoaded]);
 
   const [selectedSchoolYearId, setSelectedSchoolYearId] = useState<string>(
     settings.currentSchoolYearId || 'sy_2026_2027'
@@ -449,6 +455,7 @@ export function HistoricalImportPanel() {
 
       completedChunksRef.current = completedChunkSet;
       setProgress(finalProgress);
+      await refreshAllData();
 
       if (finalProgress.failedChunkIndices.length === 0) {
         showToast(
@@ -515,6 +522,7 @@ export function HistoricalImportPanel() {
       `Xác nhận học sinh ${stu.fullName} cho bản ghi lịch sử`,
       false
     );
+    await refreshAllData();
     showToast(`Đã xác nhận học sinh ${stu.fullName}.`);
   };
 
@@ -523,6 +531,7 @@ export function HistoricalImportPanel() {
     setRollingBack(true);
     try {
       const res = await rollbackHistoricalImportBatch(rollbackTarget);
+      await refreshAllData();
       showToast(
         `Đã hoàn tác lần nhập: xóa ${res.deletedCount} bản ghi (bảo vệ ${res.skippedModifiedCount} bản ghi đã chỉnh sửa sau khi nhập).`
       );

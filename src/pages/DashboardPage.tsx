@@ -423,7 +423,7 @@ export function DashboardPage({
               className="inline-flex items-center gap-2 px-4 py-2.5 bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold rounded-lg transition-colors"
             >
               <ClipboardList className="w-4 h-4" />
-              Ghi nhận vi phạm nhanh
+              Ghi nhận thi đua nhanh
             </button>
           )}
           <button

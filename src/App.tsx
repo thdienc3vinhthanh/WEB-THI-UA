@@ -11,7 +11,6 @@ import { ClassesPage } from './pages/ClassesPage';
 import { CleaningPage } from './pages/CleaningPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { ExcelCenterPage } from './pages/ExcelCenterPage';
-import { LessonBookPage } from './pages/LessonBookPage';
 import { ReportsPage } from './pages/ReportsPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { StudentLookupPage } from './pages/StudentLookupPage';
@@ -29,8 +28,6 @@ function AppShell() {
         return <DashboardPage onQuickNavigate={(target) => setActiveNav(target)} />;
       case 'violations':
         return <ViolationsPage />;
-      case 'lesson_book':
-        return <LessonBookPage />;
       case 'cleaning':
         return <CleaningPage />;
       case 'activities':

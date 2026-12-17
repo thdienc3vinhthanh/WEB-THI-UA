@@ -594,9 +594,11 @@ function splitCellIntoEntries(
         working = working.replace(parenCount[0], ' ').trim();
       }
     } else {
-      const xCount = working.match(/(?:\bx\s*(\d+)|(\d+)\s*x\b|\b(\d+)\s*(?:lần|lan)\b)/i);
+      const xCount = working.match(
+        /(?:\bx\s*(\d+)|(\d+)\s*x\b|\b(\d+)\s*(?:lần|lan)\b|-(\d+)\s*$)/i
+      );
       if (xCount) {
-        const n = Number(xCount[1] || xCount[2] || xCount[3]);
+        const n = Number(xCount[1] || xCount[2] || xCount[3] || xCount[4]);
         if (n >= 1 && n <= 20) {
           count = n;
           countExplicit = true;

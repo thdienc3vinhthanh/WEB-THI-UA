@@ -153,6 +153,7 @@ export interface ViolationRecord {
   date: string; // YYYY-MM-DD
   weekId: string;
   session: SessionTime;
+  isOffSession?: boolean;
   grade: GradeLevel;
   classId: string;
   className: string;
@@ -355,7 +356,6 @@ export interface TeacherFeedback {
 export type NavSection =
   | 'dashboard'
   | 'violations'
-  | 'lesson_book'
   | 'cleaning'
   | 'activities'
   | 'weekly_summary'

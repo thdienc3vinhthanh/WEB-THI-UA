@@ -140,34 +140,81 @@ export async function exportViolationsExcel(params: {
   headerRow.values = headers;
   styleTableHeaderRow(headerRow);
 
-  const sorted = [...violations].sort((a, b) => a.date.localeCompare(b.date) || a.className.localeCompare(b.className));
+  const sorted = [...violations].sort(
+    (a, b) => a.date.localeCompare(b.date) || a.className.localeCompare(b.className)
+  );
+
+  // Merge same-date + same-class + same-student + same-violation across morning/afternoon sessions
+  interface ExportRowGroup {
+    date: string;
+    sessions: Set<string>;
+    weekId: string;
+    className: string;
+    studentCode: string;
+    studentName: string;
+    violationTypeName: string;
+    count: number;
+    totalPoints: number;
+    notes: string[];
+  }
+  const groupedMap = new Map<string, ExportRowGroup>();
+  for (const v of sorted) {
+    const stuKey = v.studentId || `${v.classId}__${v.studentName.trim().toLowerCase()}`;
+    const vtKey = v.violationTypeId || v.violationTypeName.trim().toLowerCase();
+    const key = `${v.date}__${v.classId}__${stuKey}__${vtKey}`;
+    const sessLabel = v.session === 'morning' ? 'Sáng' : 'Chiều';
+    const existing = groupedMap.get(key);
+    if (existing) {
+      existing.sessions.add(sessLabel);
+      existing.count += v.count || 1;
+      existing.totalPoints += v.totalPoints || 0;
+      if (v.notes && !existing.notes.includes(v.notes)) existing.notes.push(v.notes);
+    } else {
+      groupedMap.set(key, {
+        date: v.date,
+        sessions: new Set([sessLabel]),
+        weekId: v.weekId,
+        className: v.className,
+        studentCode: v.studentCode || '',
+        studentName: v.studentName,
+        violationTypeName: v.violationTypeName,
+        count: v.count || 1,
+        totalPoints: v.totalPoints || 0,
+        notes: v.notes ? [v.notes] : [],
+      });
+    }
+  }
+
+  const exportRows = Array.from(groupedMap.values());
   let totalCount = 0;
   let totalPoints = 0;
 
-  sorted.forEach((v, idx) => {
-    const wk = weeks.find((w) => w.id === v.weekId);
-    totalCount += v.count;
-    totalPoints += v.totalPoints;
+  exportRows.forEach((g, idx) => {
+    const wk = weeks.find((w) => w.id === g.weekId);
+    totalCount += g.count;
+    totalPoints += g.totalPoints;
+    const sessionOrder = ['Sáng', 'Chiều'].filter((s) => g.sessions.has(s));
+    const displayName = g.count > 1 ? `${g.studentName}-${g.count}` : g.studentName;
     const row = sheet.getRow(6 + idx);
     row.values = [
       idx + 1,
-      formatDateDDMMYYYY(v.date),
-      v.session === 'morning' ? 'Sáng' : 'Chiều',
-      wk ? wk.name : v.weekId,
-      v.className,
-      v.studentCode || '',
-      v.studentName,
-      v.violationTypeName,
-      v.count,
-      v.totalPoints,
-      v.notes || '',
+      formatDateDDMMYYYY(g.date),
+      sessionOrder.join(', '),
+      wk ? wk.name : g.weekId,
+      g.className,
+      g.studentCode,
+      displayName,
+      g.violationTypeName,
+      g.count,
+      g.totalPoints,
+      g.notes.join('; '),
     ];
-    styleDataRow(row, [9, 10], [1, 2, 3, 4, 5, 6]);
+    styleDataRow(row, [9, 10], [1, 2, 3, 4, 5, 6, 9, 10]);
   });
 
   // Total row
-  const totalRow = sheet.getRow(6 + sorted.length);
-  totalRow.values = ['TỔNG CỘNG', '', '', '', '', '', `${sorted.length} bản ghi`, '', totalCount, totalPoints, ''];
+  const totalRow = sheet.getRow(6 + exportRows.length);
+  totalRow.values = ['TỔNG CỘNG', '', '', '', '', '', `${exportRows.length} bản ghi`, '', totalCount, totalPoints, ''];
   sheet.mergeCells(totalRow.number, 1, totalRow.number, 6);
   totalRow.height = 24;
   totalRow.eachCell({ includeEmpty: true }, (cell, col) => {
@@ -175,7 +222,7 @@ export async function exportViolationsExcel(params: {
     cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
     cell.border = THIN_BORDER;
     cell.alignment = {
-      horizontal: col === 1 ? 'center' : col === 9 || col === 10 ? 'right' : 'left',
+      horizontal: col === 1 || col === 9 || col === 10 ? 'center' : 'left',
       vertical: 'middle',
     };
   });
@@ -213,6 +260,13 @@ export async function exportWeeklySummaryExcel(params: {
   const days = week.activeDays || [];
   const dayHeaders = days.map((d) => `${getShortDayLabelVN(d)}\n(${formatDateDDMMYYYY(d).slice(0, 5)})`);
 
+  const isWeek15 = week.id === 'week_15' || week.weekNumber === 15;
+  const hasMovementCol =
+    !isWeek15 &&
+    (['10', '11', '12'] as GradeLevel[]).some((g) =>
+      (groupedResults[g] || []).some((r) => (r.movementScore ?? 0) !== 0)
+    );
+
   const headers = [
     'STT',
     'Lớp',
@@ -223,7 +277,7 @@ export async function exportWeeklySummaryExcel(params: {
     'Vệ sinh',
     'Bồn hoa',
     'LĐ tình nguyện',
-    'Phong trào',
+    ...(hasMovementCol ? ['Phong trào'] : []),
     'Chủ điểm',
     'Điều chỉnh khác',
     'Tổng điểm',
@@ -275,7 +329,7 @@ export async function exportWeeklySummaryExcel(params: {
         r.weekendCleaningScore ?? 0,
         r.flowerbedScore ?? 0,
         r.volunteerScore ?? 0,
-        r.movementScore ?? 0,
+        ...(hasMovementCol ? [r.movementScore ?? 0] : []),
         r.themeScore ?? 0,
         r.otherScore ?? 0,
         r.totalScore,
@@ -288,7 +342,7 @@ export async function exportWeeklySummaryExcel(params: {
       for (let c = 3; c < headers.length; c += 1) {
         numericIndices.push(c);
       }
-      styleDataRow(dRow, numericIndices, [1, 2, headers.length - 1]);
+      styleDataRow(dRow, numericIndices, [1, 2, ...numericIndices]);
 
       if (r.needsLaborPenalty) {
         dRow.eachCell((cell) => {
@@ -374,7 +428,7 @@ export async function exportSemesterSummaryExcel(params: {
       lowCount,
     ];
     const numCols = Array.from({ length: headers.length - 3 }, (_, i) => i + 4);
-    styleDataRow(row, numCols, [1, 2, 3]);
+    styleDataRow(row, numCols, [1, 2, 3, ...numCols]);
   });
 
   sheet.columns = headers.map((_, idx) => {
@@ -435,7 +489,7 @@ export async function exportCleaningExcel(params: {
       r.inspectorName || '',
       r.notes || '',
     ];
-    styleDataRow(row, [7], [1, 2, 3, 4]);
+    styleDataRow(row, [7], [1, 2, 3, 4, 7]);
   });
 
   sheet.columns = [
@@ -505,7 +559,7 @@ export async function exportActivitiesExcel(params: {
       p.points,
       p.notes || '',
     ];
-    styleDataRow(row, [5, 6, 8], [1, 4]);
+    styleDataRow(row, [5, 6, 8], [1, 4, 5, 6, 8]);
   });
 
   sheet.columns = [
@@ -612,7 +666,7 @@ export async function exportHistoricalTemplateExcel(params: {
       ...weekCols.map(() => ''),
     ];
     const numCols = Array.from({ length: weekCols.length }, (_, i) => i + 4);
-    styleDataRow(row, numCols, [1, 2, 3]);
+    styleDataRow(row, numCols, [1, 2, 3, ...numCols]);
   });
 
   sheet.columns = headers.map((_, idx) => {

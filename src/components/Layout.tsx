@@ -1,12 +1,13 @@
 import React, { useState } from 'react';
 import {
+  AlertTriangle,
   Award,
   BarChart3,
-  BookOpen,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
   ClipboardCheck,
+  ExternalLink,
   FileSpreadsheet,
   Flag,
   GraduationCap,
@@ -45,8 +46,7 @@ interface NavItem {
 
 const NAV_ITEMS: NavItem[] = [
   { id: 'dashboard', label: 'Trang chủ', icon: Home },
-  { id: 'violations', label: 'Điểm danh và vi phạm', icon: ClipboardCheck, requiresAuth: true },
-  { id: 'lesson_book', label: 'Sổ đầu bài', icon: BookOpen, requiresAuth: true },
+  { id: 'violations', label: 'Ghi nhận thi đua', icon: ClipboardCheck, requiresAuth: true },
   { id: 'cleaning', label: 'Vệ sinh - LĐ tình nguyện', icon: Sparkles, requiresAuth: true },
   { id: 'activities', label: 'Phong trào và hội thi', icon: Flag },
   { id: 'weekly_summary', label: 'Thi đua tuần', icon: Award },
@@ -71,6 +71,8 @@ export function Layout({ activeNav, onNavigate, children }: LayoutProps) {
     refreshAuthSession,
     showToast,
     toast,
+    quotaError,
+    loadingHistorical,
   } = useApp();
 
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -284,6 +286,48 @@ export function Layout({ activeNav, onNavigate, children }: LayoutProps) {
 
         {/* Page Content */}
         <main className="flex-1 p-4 lg:p-6 max-w-[1440px] w-full mx-auto">
+          {quotaError && (
+            <div className="no-print mb-4 p-4 bg-red-50 border border-red-300 rounded-xl flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-xs text-red-900">
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
+                <div className="space-y-1">
+                  <div className="font-bold text-sm text-red-900">
+                    Dữ liệu Tuần 15 và các tuần trước vẫn AN TOÀN trên máy chủ — Hạn mức đọc miễn phí hôm nay tạm hết
+                  </div>
+                  <p className="text-red-800 leading-relaxed">
+                    Cơ sở dữ liệu Firebase Firestore (gói miễn phí 50.000 lượt đọc/ngày) tạm thời bị giới hạn đọc nên hệ thống chưa thể tải mới dữ liệu từ máy chủ (dữ liệu đã nhập <strong>không bị xóa</strong>). Hệ thống sẽ tự động mở lại vào <strong>00:00 giờ Thái Bình Dương (khoảng 15:00 giờ Việt Nam)</strong>, hoặc bạn có thể kiểm tra / nâng cấp gói Blaze trong Firebase Console để mở khóa ngay lập tức.
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <a
+                  href="https://console.firebase.google.com/project/gen-lang-client-0415588358/firestore/databases/ai-studio-49acad49-48b7-4043-83e2-4ad1a5da245f/data?openUpgradeDialog=true"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 bg-red-700 hover:bg-red-800 text-white font-semibold rounded-lg whitespace-nowrap"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  Mở Firebase Console
+                </a>
+                <button
+                  type="button"
+                  onClick={() => window.location.reload()}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 bg-white border border-red-300 hover:bg-red-100 text-red-900 font-semibold rounded-lg whitespace-nowrap"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  Tải lại trang
+                </button>
+              </div>
+            </div>
+          )}
+
+          {loadingHistorical && !quotaError && (
+            <div className="no-print mb-4 px-4 py-2.5 bg-blue-50 border border-blue-200 rounded-xl flex items-center gap-2 text-xs text-blue-800 font-medium">
+              <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
+              <span>Đang tải dữ liệu các tuần trước để tổng hợp báo cáo / xuất Excel...</span>
+            </div>
+          )}
+
           {firebaseUser && !firebaseUser.emailVerified && (
             <div className="no-print mb-4 p-4 bg-amber-50 border border-amber-200 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-amber-900">
               <div>
@@ -336,7 +380,7 @@ export function Layout({ activeNav, onNavigate, children }: LayoutProps) {
 
           {firebaseUser && firebaseUser.emailVerified && role === 'public' && (
             <div className="no-print mb-4 p-4 bg-blue-50 border border-blue-200 rounded-xl text-xs text-blue-900">
-              Tài khoản <span className="font-mono font-semibold">{firebaseUser.email}</span> hiện chưa được Admin cấp quyền hoặc đang bị tạm khóa, nên bạn đang xem ở chế độ Bình thường. Vui lòng liên hệ Quản trị viên Đoàn trường để được cấp quyền trong mục 12. Cài đặt hệ thống.
+              Tài khoản <span className="font-mono font-semibold">{firebaseUser.email}</span> hiện chưa được Admin cấp quyền hoặc đang bị tạm khóa, nên bạn đang xem ở chế độ Bình thường. Vui lòng liên hệ Quản trị viên Đoàn trường để được cấp quyền trong mục Cài đặt hệ thống.
             </div>
           )}
 

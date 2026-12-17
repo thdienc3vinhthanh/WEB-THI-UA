@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Award,
@@ -37,6 +37,8 @@ export function WeeklySummaryPage() {
     participations,
     bonusRecords,
     weeklyResults,
+    ensureHistoricalLoaded,
+    refreshAllData,
     showToast,
   } = useApp();
 
@@ -53,6 +55,13 @@ export function WeeklySummaryPage() {
     () => weeks.find((w) => w.id === selectedWeekId) || weeks[weeks.length - 1],
     [weeks, selectedWeekId]
   );
+
+  useEffect(() => {
+    const activeId = settings.activeWeekId || 'week_15';
+    if (selectedWeek && selectedWeek.id !== activeId) {
+      void ensureHistoricalLoaded();
+    }
+  }, [selectedWeek, settings.activeWeekId, ensureHistoricalLoaded]);
 
   const activeTheme = useMemo(
     () => weeklyThemes.find((t) => t.id === selectedWeek?.themeId),
@@ -97,6 +106,14 @@ export function WeeklySummaryPage() {
 
   const activeDays = selectedWeek?.activeDays || [];
 
+  const isWeek15 = selectedWeek?.id === 'week_15' || selectedWeek?.weekNumber === 15;
+  const showMovementCol = useMemo(() => {
+    if (isWeek15) return false;
+    return (['10', '11', '12'] as GradeLevel[]).some((g) =>
+      (groupedResults[g] || []).some((r) => (r.movementScore ?? 0) !== 0)
+    );
+  }, [isWeek15, groupedResults]);
+
   const getGradeWinner = (grade: GradeLevel) => {
     const list = groupedResults[grade] || [];
     const explicitTop = list.find((r) => r.isTopOfGrade);
@@ -134,6 +151,7 @@ export function WeeklySummaryPage() {
         `${finalize ? 'Khóa' : 'Mở khóa'} ${selectedWeek.name}`,
         false
       );
+      await refreshAllData();
       showToast(finalize ? `Đã tổng kết và khóa ${selectedWeek.name}.` : `Đã mở khóa ${selectedWeek.name}.`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Lỗi khi cập nhật trạng thái tuần.', 'error');
@@ -160,6 +178,7 @@ export function WeeklySummaryPage() {
         `${publish ? 'Công bố' : 'Thu hồi công bố'} ${selectedWeek.name}`,
         false
       );
+      await refreshAllData();
       showToast(
         publish
           ? `Đã công bố kết quả ${selectedWeek.name} cho Chế độ Bình thường & GVCN.`
@@ -505,7 +524,7 @@ export function WeeklySummaryPage() {
                           <th className="px-2 py-2.5 text-right">Vệ sinh</th>
                           <th className="px-2 py-2.5 text-right">Bồn hoa</th>
                           <th className="px-2 py-2.5 text-right">LĐ TN</th>
-                          <th className="px-2 py-2.5 text-right">Phong trào</th>
+                          {showMovementCol && <th className="px-2 py-2.5 text-right">Phong trào</th>}
                           <th className="px-2 py-2.5 text-right">Chủ điểm</th>
                         </>
                       )}
@@ -560,7 +579,9 @@ export function WeeklySummaryPage() {
                               <td className="px-2 py-2.5 text-right font-mono tabular-nums">{r.weekendCleaningScore ?? 0}</td>
                               <td className="px-2 py-2.5 text-right font-mono tabular-nums">{r.flowerbedScore ?? 0}</td>
                               <td className="px-2 py-2.5 text-right font-mono tabular-nums">{r.volunteerScore ?? 0}</td>
-                              <td className="px-2 py-2.5 text-right font-mono tabular-nums">{r.movementScore ?? 0}</td>
+                              {showMovementCol && (
+                                <td className="px-2 py-2.5 text-right font-mono tabular-nums">{r.movementScore ?? 0}</td>
+                              )}
                               <td className="px-2 py-2.5 text-right font-mono tabular-nums">{r.themeScore ?? 0}</td>
                             </>
                           )}
@@ -625,10 +646,12 @@ export function WeeklySummaryPage() {
                   <div className="text-slate-500">Lao động tình nguyện</div>
                   <div className="text-base font-mono font-bold text-emerald-700 mt-0.5">{inspectResult.volunteerScore ?? 0}</div>
                 </div>
-                <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg">
-                  <div className="text-slate-500">Phong trào</div>
-                  <div className="text-base font-mono font-bold text-emerald-700 mt-0.5">{inspectResult.movementScore ?? 0}</div>
-                </div>
+                {showMovementCol && (
+                  <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg">
+                    <div className="text-slate-500">Phong trào</div>
+                    <div className="text-base font-mono font-bold text-emerald-700 mt-0.5">{inspectResult.movementScore ?? 0}</div>
+                  </div>
+                )}
                 <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg">
                   <div className="text-slate-500">Chủ điểm + Khác</div>
                   <div className="text-base font-mono font-bold text-emerald-700 mt-0.5">

@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { Download, Info } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Download, Info, Search, X } from 'lucide-react';
 import { DateInputWithDay } from '../components/DateInputWithDay';
 import { HistoricalImportPanel } from '../components/HistoricalImportPanel';
 import { useApp } from '../contexts/AppContext';
@@ -17,7 +17,7 @@ import {
 } from '../services/legacyExcelExport';
 import { computeClassWeeklyResult, rankWeeklyResultsByGrade } from '../services/scoring';
 import { GradeLevel } from '../types';
-import { formatDateDDMMYYYY, getTodayISO_VN } from '../utils/vietnamese';
+import { formatDateDDMMYYYY, getTodayISO_VN, matchesVietnameseSearch } from '../utils/vietnamese';
 
 type ExportType =
   | 'daily_violations'
@@ -50,15 +50,20 @@ export function ExcelCenterPage() {
     participations,
     bonusRecords,
     weeklyResults,
+    ensureHistoricalLoaded,
     showToast,
   } = useApp();
+
+  useEffect(() => {
+    void ensureHistoricalLoaded();
+  }, [ensureHistoricalLoaded]);
 
   const isAdmin = effectiveRole === 'admin';
   const isPublic = effectiveRole === 'public';
   const [activeTab, setActiveTab] = useState<'export' | 'import_history'>('export');
 
   // Export state
-  const [exportType, setExportType] = useState<ExportType>('weekly_summary');
+  const [exportType, setExportType] = useState<ExportType>('weekly_violations_legacy');
   const [scopeMode, setScopeMode] = useState<'all' | 'grade' | 'multi_class'>('all');
   const [selectedGrade, setSelectedGrade] = useState<GradeLevel>('10');
   const [selectedClassIds, setSelectedClassIds] = useState<string[]>(
@@ -68,6 +73,7 @@ export function ExcelCenterPage() {
   const [expWeekId, setExpWeekId] = useState(settings.activeWeekId || weeks[0]?.id || 'week_15');
   const [expMonth, setExpMonth] = useState(getTodayISO_VN().slice(0, 7));
   const [expStudentId, setExpStudentId] = useState('');
+  const [expStudentQuery, setExpStudentQuery] = useState('');
   const [legacyWeekMode, setLegacyWeekMode] = useState<LegacyWeekSelectMode>('single');
   const [legacyMultiWeekIds, setLegacyMultiWeekIds] = useState<string[]>(() =>
     settings.activeWeekId ? [settings.activeWeekId] : weeks[0]?.id ? [weeks[0].id] : []
@@ -95,6 +101,30 @@ export function ExcelCenterPage() {
   const sortedWeeksAsc = useMemo(
     () => [...weeks].sort((a, b) => a.weekNumber - b.weekNumber),
     [weeks]
+  );
+
+  const scopedStudentsForExport = useMemo(
+    () =>
+      students
+        .filter((s) => !s.deleted && targetClassIdSet.has(s.classId))
+        .sort(
+          (a, b) =>
+            a.className.localeCompare(b.className, 'vi') ||
+            a.fullName.localeCompare(b.fullName, 'vi')
+        ),
+    [students, targetClassIdSet]
+  );
+
+  const filteredExportStudents = useMemo(() => {
+    if (!expStudentQuery.trim()) return scopedStudentsForExport;
+    return scopedStudentsForExport.filter((s) =>
+      matchesVietnameseSearch(`${s.fullName} ${s.className} ${s.studentCode}`, expStudentQuery)
+    );
+  }, [scopedStudentsForExport, expStudentQuery]);
+
+  const selectedExportStudent = useMemo(
+    () => scopedStudentsForExport.find((s) => s.id === expStudentId) || null,
+    [scopedStudentsForExport, expStudentId]
   );
 
   const weekDataPresenceMap = useMemo(() => {
@@ -227,7 +257,7 @@ export function ExcelCenterPage() {
           fileName: `Vi_pham_theo_lop.xlsx`,
         });
       } else if (exportType === 'student_violations') {
-        const stu = students.find((s) => s.id === expStudentId);
+        const stu = selectedExportStudent;
         const list = stu
           ? scopedViolations.filter(
               (v) => v.studentId === stu.id || (v.classId === stu.classId && v.studentName === stu.fullName)
@@ -706,22 +736,96 @@ export function ExcelCenterPage() {
             )}
 
             {exportType === 'student_violations' && (
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Chọn học sinh</label>
-                <select
-                  value={expStudentId}
-                  onChange={(e) => setExpStudentId(e.target.value)}
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
-                >
-                  <option value="">Tất cả học sinh trong phạm vi lớp</option>
-                  {students
-                    .filter((s) => !s.deleted && targetClassIdSet.has(s.classId))
-                    .map((s) => (
+              <div className="sm:col-span-2 space-y-2.5 bg-slate-50 border border-slate-200 rounded-xl p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="block text-xs font-bold text-slate-800">
+                    Chọn học sinh ({filteredExportStudents.length}/{scopedStudentsForExport.length} HS)
+                  </label>
+                  {selectedExportStudent && (
+                    <div className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-blue-50 border border-blue-200 rounded-md text-xs font-semibold text-blue-900">
+                      <span>
+                        Đang chọn: {selectedExportStudent.fullName} ({selectedExportStudent.className} -{' '}
+                        {selectedExportStudent.studentCode})
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setExpStudentId('')}
+                        title="Bỏ chọn học sinh"
+                        className="text-blue-700 hover:text-red-700"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div className="relative">
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={expStudentQuery}
+                      onChange={(e) => setExpStudentQuery(e.target.value)}
+                      placeholder="Đánh tên học sinh (có/không dấu), lớp hoặc mã HS để tìm nhanh..."
+                      className="w-full pl-9 pr-9 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                    />
+                    {expStudentQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setExpStudentQuery('')}
+                        title="Xóa từ khóa tìm kiếm"
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 rounded"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+
+                  <select
+                    value={selectedExportStudent ? expStudentId : ''}
+                    onChange={(e) => setExpStudentId(e.target.value)}
+                    aria-label="Chọn học sinh"
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                  >
+                    <option value="">Tất cả học sinh trong phạm vi lớp</option>
+                    {filteredExportStudents.map((s) => (
                       <option key={s.id} value={s.id}>
                         {s.fullName} ({s.className} - {s.studentCode})
                       </option>
                     ))}
-                </select>
+                  </select>
+                </div>
+
+                {expStudentQuery.trim() && (
+                  <div className="border border-slate-200 rounded-lg bg-white max-h-40 overflow-y-auto divide-y divide-slate-100">
+                    {filteredExportStudents.length === 0 ? (
+                      <div className="p-3 text-xs text-slate-500 text-center">
+                        Không tìm thấy học sinh khớp với "{expStudentQuery}".
+                      </div>
+                    ) : (
+                      filteredExportStudents.slice(0, 30).map((s) => {
+                        const isPicked = expStudentId === s.id;
+                        return (
+                          <button
+                            key={s.id}
+                            type="button"
+                            onClick={() => setExpStudentId(s.id)}
+                            className={`w-full px-3 py-2 text-left text-xs sm:text-sm flex items-center justify-between transition-colors ${
+                              isPicked
+                                ? 'bg-blue-50 text-blue-900 font-bold'
+                                : 'hover:bg-slate-50 text-slate-800'
+                            }`}
+                          >
+                            <span className="truncate">{s.fullName}</span>
+                            <span className="text-xs text-slate-500 font-mono tabular-nums shrink-0 ml-2">
+                              {s.className} · {s.studentCode}
+                            </span>
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                )}
               </div>
             )}
           </div>
