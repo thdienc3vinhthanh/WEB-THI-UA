@@ -303,6 +303,19 @@ export interface WeeklyResult {
   updatedAt?: string;
 }
 
+export interface HistoricalSheetSnapshot {
+  id: string; // weekId (e.g. week_1 .. week_14)
+  weekId: string;
+  weekNumber: number;
+  sheetName: string;
+  schoolYearId: string;
+  rowCount: number;
+  colCount: number;
+  snapshotJson: string; // Compact serialized ExcelJS sheet snapshot
+  recordedByUid: string;
+  updatedAt?: string;
+}
+
 export interface ImportLog {
   id: string;
   fileName: string;

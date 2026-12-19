@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ClipboardCheck,
   Edit3,
+  RotateCcw,
   Save,
   Search,
   Trash2,
@@ -143,6 +144,7 @@ export function ViolationsPage() {
   const [saving, setSaving] = useState(false);
   const [syncedExistingKey, setSyncedExistingKey] = useState<string | null>(null);
   const [editingOffSessionMode, setEditingOffSessionMode] = useState(false);
+  const [pendingDeleteViolationIds, setPendingDeleteViolationIds] = useState<string[]>([]);
 
   // Inline Lesson Book (Tiết A, B, C, D) state for the currently selected class & date
   const [inlineLesson, setInlineLesson] = useState<LessonDraft>(EMPTY_LESSON_DRAFT);
@@ -155,6 +157,7 @@ export function ViolationsPage() {
   // Duplicate warning modal & Unsaved changes navigation warning modal
   const [pendingDuplicateConfirm, setPendingDuplicateConfirm] = useState<{
     records: ViolationRecord[];
+    deletes: ViolationRecord[];
     warningMessage: string;
   } | null>(null);
   const [pendingUnsavedConfirm, setPendingUnsavedConfirm] = useState<{
@@ -565,16 +568,6 @@ export function ViolationsPage() {
         deleted: false,
       };
 
-      if (
-        studentQuery.trim() &&
-        !matchesVietnameseSearch(
-          `${resolvedStudent.fullName} ${resolvedStudent.studentCode} ${resolvedStudent.className}`,
-          studentQuery
-        )
-      ) {
-        continue;
-      }
-
       const existingGroup = grouped.get(resolvedStudent.id);
       if (existingGroup) {
         existingGroup.records.push(v);
@@ -594,8 +587,31 @@ export function ViolationsPage() {
     currentClass?.id,
     students,
     activeViolationTypes,
-    studentQuery,
   ]);
+
+  useEffect(() => {
+    const visibleRecordIds = new Set(
+      recordedStudentsForSelectedTypes.flatMap((item) => item.records.map((r) => r.id))
+    );
+    setPendingDeleteViolationIds((prev) => {
+      const next = prev.filter((id) => visibleRecordIds.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [recordedStudentsForSelectedTypes]);
+
+  const pendingDeleteRecords = useMemo(
+    () =>
+      violations.filter(
+        (v) => !v.deleted && pendingDeleteViolationIds.includes(v.id)
+      ),
+    [violations, pendingDeleteViolationIds]
+  );
+
+  const togglePendingDeleteRecord = (recordId: string) => {
+    setPendingDeleteViolationIds((prev) =>
+      prev.includes(recordId) ? prev.filter((id) => id !== recordId) : [...prev, recordId]
+    );
+  };
 
   // Student candidates based on entryMode
   const candidateStudents = useMemo(() => {
@@ -739,14 +755,16 @@ export function ViolationsPage() {
 
   const hasUnsavedViolationDraft = useMemo(() => {
     if (isInlineLessonDirty || isNoSdbDirty) return true;
+    if (pendingDeleteRecords.length > 0) return true;
     if (selectedStudents.length === 0 && selectedVTypeIds.length === 0) return false;
     if (isUpdateExistingMode) {
       return isExistingViolationModified;
     }
-    return selectedStudents.length > 0 || selectedVTypeIds.length > 0;
+    return selectedStudents.length > 0;
   }, [
     isInlineLessonDirty,
     isNoSdbDirty,
+    pendingDeleteRecords.length,
     selectedStudents.length,
     selectedVTypeIds.length,
     isUpdateExistingMode,
@@ -783,6 +801,9 @@ export function ViolationsPage() {
     if (activeTab === 'lesson_batch') {
       parts.push(`Bảng Sổ đầu bài ngày ${formatDateDDMMYYYY(date)} đang có thay đổi chưa lưu`);
     } else {
+      if (pendingDeleteRecords.length > 0) {
+        parts.push(`đã đánh dấu xóa ${pendingDeleteRecords.length} lỗi vi phạm`);
+      }
       if (selectedStudents.length > 0 && (!isUpdateExistingMode || isExistingViolationModified)) {
         parts.push(`đã chọn ${selectedStudents.length} học sinh`);
       }
@@ -809,6 +830,7 @@ export function ViolationsPage() {
     const act = pendingUnsavedConfirm.applyAction;
     setPendingUnsavedConfirm(null);
     setSelectedStudents([]);
+    setPendingDeleteViolationIds([]);
     setStudentQuery('');
     setSelectedVTypeIds([]);
     setCustomPointsMap({});
@@ -962,9 +984,22 @@ export function ViolationsPage() {
     }
   };
 
-  const executeSaveRecords = async (records: ViolationRecord[]) => {
+  const executeSaveRecords = async (
+    records: ViolationRecord[],
+    deletes: ViolationRecord[] = pendingDeleteRecords
+  ) => {
     setSaving(true);
     try {
+      let deletedCount = 0;
+      for (const delRec of deletes) {
+        await softDeleteDocument(
+          'violations',
+          delRec.id,
+          `Xóa vi phạm "${delRec.violationTypeName}" của ${delRec.studentName} (${delRec.className}) ngày ${formatDateDDMMYYYY(delRec.date)}`,
+          delRec as unknown as Record<string, unknown>
+        );
+        deletedCount += 1;
+      }
       for (const rec of records) {
         await upsertDocument(
           'violations',
@@ -975,12 +1010,20 @@ export function ViolationsPage() {
       }
       const lessonSaved = await saveInlineLessonIfNeeded(false);
       const noSdbSaved = await saveInlineNoSdbIfNeeded(false);
+      if (detectedWeek && detectedWeek.id !== (settings.activeWeekId || 'week_15')) {
+        await refreshAllData();
+      }
+      const summaryParts: string[] = [];
+      if (records.length > 0) summaryParts.push(`lưu ${records.length} lỗi mới`);
+      if (deletedCount > 0) summaryParts.push(`xóa ${deletedCount} lỗi`);
+      if (lessonSaved || noSdbSaved) summaryParts.push(`lưu Sổ đầu bài lớp ${currentClass?.name || ''}`);
       showToast(
-        lessonSaved || noSdbSaved
-          ? `Đã lưu ${records.length} bản ghi vi phạm và Sổ đầu bài lớp ${currentClass?.name || ''} thành công!`
-          : `Đã lưu ${records.length} bản ghi vi phạm thành công!`
+        summaryParts.length > 0
+          ? `Đã ${summaryParts.join(', ')} thành công!`
+          : 'Đã lưu thay đổi thành công!'
       );
       setSelectedStudents([]);
+      setPendingDeleteViolationIds([]);
       setStudentQuery('');
       setCount(1);
       setNotes('');
@@ -1010,11 +1053,18 @@ export function ViolationsPage() {
       return;
     }
     if (selectedStudents.length === 0) {
+      if (pendingDeleteRecords.length > 0) {
+        await executeSaveRecords([], pendingDeleteRecords);
+        return;
+      }
       if ((isInlineLessonDirty || isNoSdbDirty) && currentClass) {
         setSaving(true);
         try {
           const savedLesson = await saveInlineLessonIfNeeded(false);
           const savedNoSdb = await saveInlineNoSdbIfNeeded(false);
+          if (detectedWeek.id !== (settings.activeWeekId || 'week_15')) {
+            await refreshAllData();
+          }
           if (savedLesson || savedNoSdb) {
             showToast(
               `Đã lưu Sổ đầu bài lớp ${currentClass.name} ngày ${formatDateDDMMYYYY(date)}${
@@ -1058,6 +1108,7 @@ export function ViolationsPage() {
         let deletedCount = 0;
         let updatedCount = 0;
         let createdCount = 0;
+        const deletedIdSet = new Set<string>();
 
         for (const ev of recordsToSoftDelete) {
           await softDeleteDocument(
@@ -1066,6 +1117,18 @@ export function ViolationsPage() {
             `Xóa vi phạm cũ "${ev.violationTypeName}" của ${ev.studentName} (${ev.className}) ngày ${formatDateDDMMYYYY(ev.date)}`,
             ev as unknown as Record<string, unknown>
           );
+          deletedIdSet.add(ev.id);
+          deletedCount += 1;
+        }
+        for (const delRec of pendingDeleteRecords) {
+          if (deletedIdSet.has(delRec.id)) continue;
+          await softDeleteDocument(
+            'violations',
+            delRec.id,
+            `Xóa vi phạm "${delRec.violationTypeName}" của ${delRec.studentName} (${delRec.className}) ngày ${formatDateDDMMYYYY(delRec.date)}`,
+            delRec as unknown as Record<string, unknown>
+          );
+          deletedIdSet.add(delRec.id);
           deletedCount += 1;
         }
 
@@ -1147,9 +1210,12 @@ export function ViolationsPage() {
         const lessonSaved = await saveInlineLessonIfNeeded(false);
         const noSdbSaved = await saveInlineNoSdbIfNeeded(false);
         const anySdbSaved = lessonSaved || noSdbSaved;
+        if (detectedWeek.id !== (settings.activeWeekId || 'week_15')) {
+          await refreshAllData();
+        }
 
         if (deletedCount > 0 && createdCount === 0 && updatedCount === 0 && !anySdbSaved) {
-          showToast(`Đã bỏ ${deletedCount} vi phạm cũ của ${singleSelectedStudent.fullName}.`);
+          showToast(`Đã bỏ ${deletedCount} vi phạm cũ.`);
         } else if (deletedCount > 0 || updatedCount > 0 || createdCount > 0 || anySdbSaved) {
           const parts: string[] = [];
           if (createdCount > 0) parts.push(`thêm ${createdCount}`);
@@ -1164,6 +1230,7 @@ export function ViolationsPage() {
         }
 
         setSelectedStudents([]);
+        setPendingDeleteViolationIds([]);
         setStudentQuery('');
         setCount(1);
         setNotes('');
@@ -1180,11 +1247,18 @@ export function ViolationsPage() {
     }
 
     if (selectedVTypeIds.length === 0) {
+      if (pendingDeleteRecords.length > 0) {
+        await executeSaveRecords([], pendingDeleteRecords);
+        return;
+      }
       if ((isInlineLessonDirty || isNoSdbDirty) && currentClass) {
         setSaving(true);
         try {
           const savedLesson = await saveInlineLessonIfNeeded(false);
           const savedNoSdb = await saveInlineNoSdbIfNeeded(false);
+          if (detectedWeek.id !== (settings.activeWeekId || 'week_15')) {
+            await refreshAllData();
+          }
           if (savedLesson || savedNoSdb) {
             showToast(
               `Đã lưu Sổ đầu bài lớp ${currentClass.name} ngày ${formatDateDDMMYYYY(date)}${
@@ -1272,12 +1346,13 @@ export function ViolationsPage() {
     if (duplicateWarnings.length > 0) {
       setPendingDuplicateConfirm({
         records: recordsToSave,
+        deletes: pendingDeleteRecords,
         warningMessage: `Phát hiện bản ghi có khả năng trùng lặp trong ngày ${formatDateDDMMYYYY(date)}: ${duplicateWarnings.join(', ')}. Bạn có chắc chắn đây là lần vi phạm khác và muốn tiếp tục lưu không?`,
       });
       return;
     }
 
-    await executeSaveRecords(recordsToSave);
+    await executeSaveRecords(recordsToSave, pendingDeleteRecords);
   };
 
   // Filtered violations table
@@ -1972,32 +2047,26 @@ export function ViolationsPage() {
                         : 'Tìm tên học sinh toàn trường (nhấn tên ở cột trái để chuyển sang cột phải)'}
                     </label>
                     {recordedStudentsForSelectedTypes.length > 0 && (
-                      <span className="text-xs font-semibold text-amber-700">
-                        Đã ghi lỗi đang chọn ({recordedStudentsForSelectedTypes.length} HS):{' '}
-                        {recordedStudentsForSelectedTypes
-                          .map((item) =>
-                            entryMode === 'school_wide'
-                              ? `${item.student.fullName} (${item.student.className})`
-                              : item.student.fullName
-                          )
-                          .join(', ')}
+                      <span className="text-xs font-semibold text-amber-700 tabular-nums">
+                        Đang hiện {recordedStudentsForSelectedTypes.length} HS đã ghi lỗi ở Cột 2
+                        {pendingDeleteRecords.length > 0
+                          ? ` · Chờ xóa ${pendingDeleteRecords.length} lỗi`
+                          : ''}
                       </span>
                     )}
                   </div>
 
                   {(() => {
                     const selectedIdSet = new Set(selectedStudents.map((s) => s.id));
-                    const visibleRecordedStudents = recordedStudentsForSelectedTypes.filter(
-                      (item) => !selectedIdSet.has(item.student.id)
-                    );
                     const recordedIdSet = new Set(
-                      visibleRecordedStudents.map((item) => item.student.id)
+                      recordedStudentsForSelectedTypes.map((item) => item.student.id)
                     );
                     const unselectedCandidates = candidateStudents.filter(
-                      (stu) => !selectedIdSet.has(stu.id) && !recordedIdSet.has(stu.id)
+                      (stu) =>
+                        !selectedIdSet.has(stu.id) &&
+                        (isOffSession || !recordedIdSet.has(stu.id))
                     );
-                    const availableCount =
-                      visibleRecordedStudents.length + unselectedCandidates.length;
+                    const pendingDeleteIdSet = new Set(pendingDeleteViolationIds);
 
                     return (
                       <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
@@ -2005,7 +2074,7 @@ export function ViolationsPage() {
                         <div className="border border-slate-200 rounded-lg bg-white overflow-hidden flex flex-col">
                           <div className="px-3.5 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2">
                             <span className="text-xs font-bold text-slate-700 tabular-nums">
-                              Cột 1: Chọn học sinh ({availableCount} HS)
+                              Cột 1: Chọn học sinh ({unselectedCandidates.length} HS)
                             </span>
                             <span className="text-[11px] text-slate-500">
                               Nhấn tên để chuyển sang Cột 2
@@ -2036,85 +2105,15 @@ export function ViolationsPage() {
                           </div>
 
                           <div className="h-44 overflow-y-auto divide-y divide-slate-100">
-                            {visibleRecordedStudents.length > 0 && (
-                              <div className="bg-amber-50/90 border-b border-amber-200">
-                                <div className="px-3 py-1 bg-amber-100/80 border-b border-amber-200 text-[11px] font-bold text-amber-900">
-                                  Đã ghi lỗi đang chọn ngày {formatDateDDMMYYYY(date)} (
-                                  {visibleRecordedStudents.length} HS)
-                                </div>
-                                <div className="divide-y divide-amber-100">
-                                  {visibleRecordedStudents.map(({ student: stu, records }) => {
-                                    const isDupName =
-                                      (sameNameCounts.get(
-                                        `${stu.classId}_${removeVietnameseTones(stu.fullName)}`
-                                      ) || 0) > 1;
-                                    return (
-                                      <div
-                                        key={`recorded_${stu.id}`}
-                                        className="flex items-center justify-between px-3 py-2 hover:bg-amber-100/60 transition-colors gap-2"
-                                      >
-                                        <button
-                                          type="button"
-                                          onClick={() => addStudentSelection(stu)}
-                                          title="Nhấn để chuyển học sinh sang cột đã chọn"
-                                          className="flex-1 min-w-0 text-left flex items-center justify-between gap-2 text-xs sm:text-sm text-amber-950 font-semibold"
-                                        >
-                                          <div className="flex items-center gap-2 min-w-0 flex-wrap">
-                                            <span className="w-4 h-4 rounded border border-amber-500 bg-amber-100 text-amber-800 flex items-center justify-center shrink-0">
-                                              <Check className="w-3 h-3" />
-                                            </span>
-                                            <span className="truncate">{stu.fullName}</span>
-                                            {isDupName && (
-                                              <span className="text-[11px] text-amber-700 font-normal shrink-0">
-                                                (Trùng tên)
-                                              </span>
-                                            )}
-                                            {records.map((rec) => (
-                                              <span
-                                                key={rec.id}
-                                                className="px-1.5 py-0.5 text-[10px] font-semibold bg-amber-200/80 text-amber-950 rounded shrink-0 tabular-nums"
-                                              >
-                                                {rec.violationTypeName}
-                                                {rec.isOffSession ? ' · Trái buổi' : ''} (
-                                                {rec.totalPoints}đ)
-                                              </span>
-                                            ))}
-                                          </div>
-                                          <div className="flex items-center gap-1.5 text-[11px] text-amber-800 shrink-0 font-mono tabular-nums">
-                                            <span>{stu.className}</span>
-                                            {stu.studentCode && <span>· {stu.studentCode}</span>}
-                                          </div>
-                                        </button>
-                                        {isAdmin && !isWeekLocked && records.length === 1 && (
-                                          <button
-                                            type="button"
-                                            onClick={(e) => {
-                                              e.stopPropagation();
-                                              setDeleteTarget(records[0]);
-                                            }}
-                                            title="Xóa bản ghi lỗi này"
-                                            className="p-1 text-amber-700 hover:text-red-700 hover:bg-red-50 rounded shrink-0"
-                                          >
-                                            <Trash2 className="w-3.5 h-3.5" />
-                                          </button>
-                                        )}
-                                      </div>
-                                    );
-                                  })}
-                                </div>
-                              </div>
-                            )}
-
-                            {candidateStudents.length === 0 && visibleRecordedStudents.length === 0 ? (
+                            {candidateStudents.length === 0 ? (
                               <div className="p-4 text-xs text-slate-500 text-center">
                                 {entryMode === 'school_wide' && !studentQuery.trim()
-                                  ? 'Nhập tên học sinh để tìm trên toàn trường (hoặc chọn lỗi ở bước 4 để xem HS đã ghi).'
+                                  ? 'Nhập tên học sinh để tìm trên toàn trường (hoặc chọn lỗi ở mục 4 để xem HS đã ghi ở Cột 2).'
                                   : 'Không tìm thấy học sinh phù hợp (hãy kiểm tra lại danh sách học sinh của lớp).'}
                               </div>
-                            ) : unselectedCandidates.length === 0 &&
-                              visibleRecordedStudents.length === 0 ? (
+                            ) : unselectedCandidates.length === 0 ? (
                               <div className="p-4 text-xs text-slate-500 text-center">
-                                Tất cả học sinh phù hợp đã được chuyển sang Cột 2.
+                                Tất cả học sinh phù hợp đã có ở Cột 2.
                               </div>
                             ) : (
                               unselectedCandidates.map((stu) => {
@@ -2170,73 +2169,227 @@ export function ViolationsPage() {
                           </div>
                         </div>
 
-                        {/* Column 2: Selected Students */}
+                        {/* Column 2: Selected Students & Recorded Students for Selected Violations */}
                         <div className="border border-blue-200 rounded-lg bg-white overflow-hidden flex flex-col">
                           <div className="px-3.5 py-2 bg-blue-50 border-b border-blue-200 flex items-center justify-between gap-2">
                             <span className="text-xs font-bold text-blue-900 tabular-nums">
-                              Cột 2: Học sinh đã chọn ({selectedStudents.length} HS)
+                              Cột 2: Học sinh đã chọn (
+                              {recordedStudentsForSelectedTypes.length > 0 &&
+                              selectedStudents.length > 0
+                                ? `${recordedStudentsForSelectedTypes.length} đã ghi · ${selectedStudents.length} mới`
+                                : recordedStudentsForSelectedTypes.length > 0
+                                ? `${recordedStudentsForSelectedTypes.length} đã ghi`
+                                : `${selectedStudents.length} HS`}
+                              )
                             </span>
-                            {selectedStudents.length > 0 && (
-                              <button
-                                type="button"
-                                onClick={() => setSelectedStudents([])}
-                                className="text-xs font-semibold text-blue-700 hover:text-blue-900 underline"
-                              >
-                                Bỏ chọn tất cả
-                              </button>
-                            )}
+                            <div className="flex items-center gap-2.5">
+                              {pendingDeleteRecords.length > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => setPendingDeleteViolationIds([])}
+                                  className="text-xs font-semibold text-red-700 hover:text-red-900 underline"
+                                >
+                                  Hoàn tác xóa ({pendingDeleteRecords.length})
+                                </button>
+                              )}
+                              {selectedStudents.length > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedStudents([])}
+                                  className="text-xs font-semibold text-blue-700 hover:text-blue-900 underline"
+                                >
+                                  Bỏ chọn tất cả
+                                </button>
+                              )}
+                            </div>
                           </div>
 
-                          <div className="flex-1 min-h-[11rem] max-h-[13.75rem] overflow-y-auto divide-y divide-blue-100">
-                            {selectedStudents.length === 0 ? (
+                          <div className="flex-1 min-h-[11rem] max-h-[15rem] overflow-y-auto divide-y divide-blue-100">
+                            {recordedStudentsForSelectedTypes.length === 0 &&
+                            selectedStudents.length === 0 ? (
                               <div className="h-full min-h-[11rem] flex items-center justify-center p-4 text-center text-xs text-slate-400">
-                                Chưa chọn học sinh nào. Nhấn vào tên học sinh ở Cột 1 để chuyển sang đây.
+                                Chưa chọn học sinh nào. Nhấn tên ở Cột 1 để chuyển sang đây, hoặc chọn lỗi ở mục 4 để xem học sinh đã bị ghi nhận.
                               </div>
                             ) : (
-                              selectedStudents.map((stu, idx) => {
-                                const isDupName =
-                                  (sameNameCounts.get(
-                                    `${stu.classId}_${removeVietnameseTones(stu.fullName)}`
-                                  ) || 0) > 1;
-                                const existingOnDate =
-                                  studentDateViolationSummary.get(stu.id) ||
-                                  studentDateViolationSummary.get(
-                                    `${stu.classId}__${removeVietnameseTones(stu.fullName)}`
-                                  ) ||
-                                  [];
-                                return (
-                                  <button
-                                    key={`selected_col_${stu.id}`}
-                                    type="button"
-                                    onClick={() => removeStudentSelection(stu.id)}
-                                    title="Nhấn để trả học sinh về Cột 1"
-                                    className="w-full px-3 py-2 text-left flex items-center justify-between gap-2 text-xs sm:text-sm bg-blue-50/40 hover:bg-red-50/60 text-blue-950 font-semibold transition-colors"
-                                  >
-                                    <div className="flex items-center gap-2 min-w-0 flex-wrap">
-                                      <span className="w-5 h-5 rounded bg-blue-700 text-white text-[11px] font-bold flex items-center justify-center shrink-0 tabular-nums">
-                                        {idx + 1}
+                              <>
+                                {recordedStudentsForSelectedTypes.length > 0 && (
+                                  <div className="bg-amber-50/70">
+                                    <div className="px-3 py-1.5 bg-amber-100/80 border-b border-amber-200 flex items-center justify-between gap-2 text-[11px] font-bold text-amber-900">
+                                      <span>
+                                        Đã ghi nhận lỗi đang chọn ngày {formatDateDDMMYYYY(date)} (
+                                        {recordedStudentsForSelectedTypes.length} HS)
                                       </span>
-                                      <span className="truncate">{stu.fullName}</span>
-                                      {isDupName && (
-                                        <span className="text-[11px] text-amber-700 font-normal shrink-0">
-                                          (Trùng tên)
-                                        </span>
-                                      )}
-                                      {existingOnDate.length > 0 && (
-                                        <span className="px-1.5 py-0.5 text-[10px] font-semibold bg-amber-100 text-amber-800 rounded shrink-0">
-                                          Đã ghi: {existingOnDate.join(', ')}
-                                        </span>
+                                      <span className="font-normal text-amber-800">
+                                        Bấm Xóa lỗi rồi bấm Lưu
+                                      </span>
+                                    </div>
+                                    <div className="divide-y divide-amber-100">
+                                      {recordedStudentsForSelectedTypes.map(
+                                        ({ student: stu, records }, idx) => {
+                                          const isDupName =
+                                            (sameNameCounts.get(
+                                              `${stu.classId}_${removeVietnameseTones(stu.fullName)}`
+                                            ) || 0) > 1;
+                                          const allMarkedDelete = records.every((r) =>
+                                            pendingDeleteIdSet.has(r.id)
+                                          );
+                                          return (
+                                            <div
+                                              key={`col2_recorded_${stu.id}`}
+                                              className={`px-3 py-2 transition-colors space-y-1.5 ${
+                                                allMarkedDelete
+                                                  ? 'bg-red-50/90'
+                                                  : 'hover:bg-amber-100/50'
+                                              }`}
+                                            >
+                                              <div className="flex items-center justify-between gap-2">
+                                                <div className="flex items-center gap-2 min-w-0 flex-wrap text-xs sm:text-sm">
+                                                  <span
+                                                    className={`w-5 h-5 rounded text-[11px] font-bold flex items-center justify-center shrink-0 tabular-nums ${
+                                                      allMarkedDelete
+                                                        ? 'bg-red-600 text-white'
+                                                        : 'bg-amber-600 text-white'
+                                                    }`}
+                                                  >
+                                                    {idx + 1}
+                                                  </span>
+                                                  <span
+                                                    className={`truncate font-semibold ${
+                                                      allMarkedDelete
+                                                        ? 'line-through text-red-700'
+                                                        : 'text-amber-950'
+                                                    }`}
+                                                  >
+                                                    {stu.fullName}
+                                                  </span>
+                                                  {isDupName && (
+                                                    <span className="text-[11px] text-amber-700 font-normal shrink-0">
+                                                      (Trùng tên)
+                                                    </span>
+                                                  )}
+                                                </div>
+                                                <div className="flex items-center gap-1.5 text-[11px] text-amber-800 shrink-0 font-mono tabular-nums">
+                                                  <span>{stu.className}</span>
+                                                  {stu.studentCode && (
+                                                    <span>· {stu.studentCode}</span>
+                                                  )}
+                                                </div>
+                                              </div>
+
+                                              <div className="pl-7 flex flex-col gap-1">
+                                                {records.map((rec) => {
+                                                  const isMarked = pendingDeleteIdSet.has(rec.id);
+                                                  const sessLabel =
+                                                    rec.session === 'morning' ? 'Sáng' : 'Chiều';
+                                                  return (
+                                                    <div
+                                                      key={rec.id}
+                                                      className="flex items-center justify-between gap-2"
+                                                    >
+                                                      <span
+                                                        className={`px-2 py-0.5 text-[11px] font-semibold rounded tabular-nums ${
+                                                          isMarked
+                                                            ? 'bg-red-100 text-red-700 line-through'
+                                                            : 'bg-amber-200/80 text-amber-950'
+                                                        }`}
+                                                      >
+                                                        {rec.violationTypeName} ({sessLabel}
+                                                        {rec.isOffSession ? ' · Trái buổi' : ''} ·{' '}
+                                                        {rec.totalPoints}đ)
+                                                        {isMarked ? ' — Sẽ xóa khi lưu' : ''}
+                                                      </span>
+
+                                                      {isAdmin && !isWeekLocked && (
+                                                        <button
+                                                          type="button"
+                                                          onClick={() =>
+                                                            togglePendingDeleteRecord(rec.id)
+                                                          }
+                                                          className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold rounded border transition-colors shrink-0 ${
+                                                            isMarked
+                                                              ? 'bg-white border-slate-300 text-slate-700 hover:bg-slate-100'
+                                                              : 'bg-white border-red-300 text-red-700 hover:bg-red-50'
+                                                          }`}
+                                                        >
+                                                          {isMarked ? (
+                                                            <>
+                                                              <RotateCcw className="w-3 h-3" />
+                                                              <span>Hoàn tác</span>
+                                                            </>
+                                                          ) : (
+                                                            <>
+                                                              <Trash2 className="w-3 h-3" />
+                                                              <span>Xóa lỗi</span>
+                                                            </>
+                                                          )}
+                                                        </button>
+                                                      )}
+                                                    </div>
+                                                  );
+                                                })}
+                                              </div>
+                                            </div>
+                                          );
+                                        }
                                       )}
                                     </div>
-                                    <div className="flex items-center gap-1.5 text-[11px] text-blue-800 shrink-0 font-mono tabular-nums">
-                                      <span>{stu.className}</span>
-                                      <span>·</span>
-                                      <span>{stu.studentCode}</span>
-                                      <X className="w-3.5 h-3.5 text-red-600 ml-1 shrink-0" />
-                                    </div>
-                                  </button>
-                                );
-                              })
+                                  </div>
+                                )}
+
+                                {selectedStudents.length > 0 && (
+                                  <div>
+                                    {recordedStudentsForSelectedTypes.length > 0 && (
+                                      <div className="px-3 py-1 bg-blue-50 border-y border-blue-200 text-[11px] font-bold text-blue-900">
+                                        Học sinh mới chọn chờ lưu ({selectedStudents.length} HS)
+                                      </div>
+                                    )}
+                                    {selectedStudents.map((stu, idx) => {
+                                      const isDupName =
+                                        (sameNameCounts.get(
+                                          `${stu.classId}_${removeVietnameseTones(stu.fullName)}`
+                                        ) || 0) > 1;
+                                      const existingOnDate =
+                                        studentDateViolationSummary.get(stu.id) ||
+                                        studentDateViolationSummary.get(
+                                          `${stu.classId}__${removeVietnameseTones(stu.fullName)}`
+                                        ) ||
+                                        [];
+                                      return (
+                                        <button
+                                          key={`selected_col_${stu.id}`}
+                                          type="button"
+                                          onClick={() => removeStudentSelection(stu.id)}
+                                          title="Nhấn để trả học sinh về Cột 1"
+                                          className="w-full px-3 py-2 text-left flex items-center justify-between gap-2 text-xs sm:text-sm bg-blue-50/40 hover:bg-red-50/60 text-blue-950 font-semibold transition-colors border-b border-blue-100 last:border-b-0"
+                                        >
+                                          <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                                            <span className="w-5 h-5 rounded bg-blue-700 text-white text-[11px] font-bold flex items-center justify-center shrink-0 tabular-nums">
+                                              {idx + 1}
+                                            </span>
+                                            <span className="truncate">{stu.fullName}</span>
+                                            {isDupName && (
+                                              <span className="text-[11px] text-amber-700 font-normal shrink-0">
+                                                (Trùng tên)
+                                              </span>
+                                            )}
+                                            {existingOnDate.length > 0 && (
+                                              <span className="px-1.5 py-0.5 text-[10px] font-semibold bg-amber-100 text-amber-800 rounded shrink-0">
+                                                Đã ghi: {existingOnDate.join(', ')}
+                                              </span>
+                                            )}
+                                          </div>
+                                          <div className="flex items-center gap-1.5 text-[11px] text-blue-800 shrink-0 font-mono tabular-nums">
+                                            <span>{stu.className}</span>
+                                            <span>·</span>
+                                            <span>{stu.studentCode}</span>
+                                            <X className="w-3.5 h-3.5 text-red-600 ml-1 shrink-0" />
+                                          </div>
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                )}
+                              </>
                             )}
                           </div>
                         </div>
@@ -2548,20 +2701,33 @@ export function ViolationsPage() {
                       disabled={
                         saving ||
                         isWeekLocked ||
-                        (selectedStudents.length === 0 && !isInlineLessonDirty && !isNoSdbDirty) ||
+                        (selectedStudents.length === 0 &&
+                          pendingDeleteRecords.length === 0 &&
+                          !isInlineLessonDirty &&
+                          !isNoSdbDirty) ||
                         (selectedStudents.length > 0 &&
                           selectedVTypeIds.length === 0 &&
                           !isUpdateExistingMode &&
+                          pendingDeleteRecords.length === 0 &&
                           !isInlineLessonDirty &&
                           !isNoSdbDirty)
                       }
                       className={`w-full py-2.5 px-4 disabled:opacity-50 text-white text-xs sm:text-sm font-bold rounded-lg flex items-center justify-center gap-1.5 transition-colors tabular-nums text-center ${
-                        isUpdateExistingMode && selectedVTypeIds.length === 0
+                        (isUpdateExistingMode && selectedVTypeIds.length === 0) ||
+                        (pendingDeleteRecords.length > 0 && selectedStudents.length === 0)
                           ? 'bg-red-600 hover:bg-red-700'
                           : 'bg-blue-700 hover:bg-blue-800'
                       }`}
                     >
-                      {isUpdateExistingMode && selectedVTypeIds.length === 0 ? (
+                      {pendingDeleteRecords.length > 0 && selectedStudents.length === 0 ? (
+                        <>
+                          <Save className="w-4 h-4 shrink-0" />
+                          <span>
+                            LƯU THAY ĐỔI (XÓA {pendingDeleteRecords.length} LỖI) + SỔ ĐẦU BÀI (
+                            {totalInlineSdbDisplayPenalty}đ)
+                          </span>
+                        </>
+                      ) : isUpdateExistingMode && selectedVTypeIds.length === 0 ? (
                         <>
                           <Trash2 className="w-4 h-4 shrink-0" />
                           <span>
@@ -2573,8 +2739,11 @@ export function ViolationsPage() {
                         <>
                           <Check className="w-4 h-4 shrink-0" />
                           <span>
-                            CẬP NHẬT VI PHẠM ({totalPreviewPoints}đ) + SỔ ĐẦU BÀI (
-                            {totalInlineSdbDisplayPenalty}đ)
+                            CẬP NHẬT VI PHẠM ({totalPreviewPoints}đ
+                            {pendingDeleteRecords.length > 0
+                              ? ` · XÓA ${pendingDeleteRecords.length} LỖI`
+                              : ''}
+                            ) + SỔ ĐẦU BÀI ({totalInlineSdbDisplayPenalty}đ)
                           </span>
                         </>
                       ) : (
@@ -2588,6 +2757,9 @@ export function ViolationsPage() {
                             existingDayPointsForSelected !== 0 &&
                             totalPreviewPoints !== 0
                               ? ` · Cộng dồn ${existingDayPointsForSelected + totalPreviewPoints}đ`
+                              : ''}
+                            {pendingDeleteRecords.length > 0
+                              ? ` · XÓA ${pendingDeleteRecords.length} LỖI`
                               : ''}
                             ) + SỔ ĐẦU BÀI ({totalInlineSdbDisplayPenalty}đ)
                           </span>
@@ -2897,9 +3069,9 @@ export function ViolationsPage() {
         danger={false}
         onConfirm={async () => {
           if (pendingDuplicateConfirm) {
-            const recs = pendingDuplicateConfirm.records;
+            const { records: recs, deletes: dels } = pendingDuplicateConfirm;
             setPendingDuplicateConfirm(null);
-            await executeSaveRecords(recs);
+            await executeSaveRecords(recs, dels);
           }
         }}
         onCancel={() => setPendingDuplicateConfirm(null)}

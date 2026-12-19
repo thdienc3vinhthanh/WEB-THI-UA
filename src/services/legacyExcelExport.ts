@@ -5,6 +5,7 @@ import {
   CleaningRecord,
   CompetitionWeek,
   GradeLevel,
+  HistoricalSheetSnapshot,
   LessonRecord,
   SchoolClass,
   SettingPublic,
@@ -19,6 +20,7 @@ import {
   getDayOfWeekNumber,
   removeVietnameseTones,
 } from '../utils/vietnamese';
+import { applyHistoricalSheetSnapshotToWorkbook } from './historicalSheetSnapshot';
 import { computeClassWeeklyResult, rankWeeklyResultsByGrade } from './scoring';
 
 const FONT_NAME = 'Times New Roman';
@@ -196,6 +198,29 @@ function applyOtherCellRichText(
   };
 }
 
+function extractOriginalRawCellText(list: ViolationRecord[]): string {
+  const seen = new Set<string>();
+  const parts: string[] = [];
+  for (const v of list) {
+    const raw = (v.rawText || '').trim();
+    if (raw) {
+      // Strip import provenance prefix like "TUẦN 14!F9: "
+      const stripped = raw.replace(/^[^!:]{1,40}![A-Z]{1,3}\d{1,4}\s*:\s*/i, '').trim();
+      if (stripped && !seen.has(stripped)) {
+        seen.add(stripped);
+        parts.push(stripped);
+        continue;
+      }
+    }
+    const fallback = (v.studentName || '').trim();
+    if (fallback && !seen.has(fallback)) {
+      seen.add(fallback);
+      parts.push(fallback);
+    }
+  }
+  return parts.join('\n');
+}
+
 interface DayCellAggregation {
   ptsP: number | null;
   textP: string;
@@ -208,6 +233,7 @@ interface DayCellAggregation {
   ptsOther: number | null;
   textOther: string;
   otherRichLines: OtherStyledLine[];
+  componentSum: number;
   dayTotal: number | null;
   canUseDayFormula: boolean;
 }
@@ -222,6 +248,7 @@ function aggregateClassDayData(params: {
   classStudentMap: Map<string, Student>;
   websiteDayScore?: number;
   isHistoricalSnapshot?: boolean;
+  useLiveWeekRules: boolean;
   allowPersonalDetails: boolean;
 }): DayCellAggregation {
   const {
@@ -234,11 +261,16 @@ function aggregateClassDayData(params: {
     classStudentMap,
     websiteDayScore,
     isHistoricalSnapshot,
+    useLiveWeekRules,
     allowPersonalDetails,
   } = params;
 
   const dayViols = weekViolations.filter(
-    (v) => !v.deleted && v.classId === clsId && v.date === dayISO
+    (v) =>
+      !v.deleted &&
+      v.classId === clsId &&
+      v.date === dayISO &&
+      (!useLiveWeekRules || v.includedInDayTotal !== false)
   );
   const dayLessons = weekLessons.filter(
     (l) => !l.deleted && l.classId === clsId && l.date === dayISO
@@ -293,11 +325,21 @@ function aggregateClassDayData(params: {
     return sum;
   };
 
-  const ptsP = sumViolationPts(pViols);
-  const textP = formatStudentListSemicolon(pViols);
+  const rawPtsP = sumViolationPts(pViols);
+  const ptsP = useLiveWeekRules && rawPtsP === 0 ? null : rawPtsP;
+  const textP = !allowPersonalDetails
+    ? ''
+    : useLiveWeekRules
+    ? formatStudentListSemicolon(pViols)
+    : extractOriginalRawCellText(pViols);
 
-  const ptsK = sumViolationPts(kViols);
-  const textK = formatStudentListSemicolon(kViols);
+  const rawPtsK = sumViolationPts(kViols);
+  const ptsK = useLiveWeekRules && rawPtsK === 0 ? null : rawPtsK;
+  const textK = !allowPersonalDetails
+    ? ''
+    : useLiveWeekRules
+    ? formatStudentListSemicolon(kViols)
+    : extractOriginalRawCellText(kViols);
 
   // Sổ đầu bài
   let countA: number | null = null;
@@ -321,82 +363,94 @@ function aggregateClassDayData(params: {
     );
   }
 
-  // Group other violations by error type + daily cleaning (Section 3 daily cleaning displays in "Vi phạm khác")
-  const adjSum = dayAdjustments.reduce((a, b) => a + (b.points || 0), 0);
+  // Group other violations by error type + daily cleaning (Week 15+ rules ONLY; Weeks 1-14 preserve uploaded text)
+  const adjSum = useLiveWeekRules ? dayAdjustments.reduce((a, b) => a + (b.points || 0), 0) : 0;
   const rawOtherViolSum = otherViols.reduce((a, v) => a + (v.totalPoints || 0), 0);
-  const dailyCleaningSum = dayDailyCleaning.reduce((a, c) => a + (c.points || 0), 0);
-  const significantDailyCleaning = dayDailyCleaning.filter(
-    (c) =>
-      (c.points || 0) !== 0 ||
-      c.status === 'not_ensured' ||
-      Boolean((c.notes || '').trim()) ||
-      Boolean((c.evidenceNote || '').trim())
-  );
-  const hasOtherData =
-    otherViols.length > 0 || dayAdjustments.length > 0 || significantDailyCleaning.length > 0;
+  const dailyCleaningSum = useLiveWeekRules
+    ? dayDailyCleaning.reduce((a, c) => a + (c.points || 0), 0)
+    : 0;
+  const significantDailyCleaning = useLiveWeekRules
+    ? dayDailyCleaning.filter(
+        (c) =>
+          (c.points || 0) !== 0 ||
+          c.status === 'not_ensured' ||
+          Boolean((c.notes || '').trim()) ||
+          Boolean((c.evidenceNote || '').trim())
+      )
+    : [];
+  const hasOtherData = useLiveWeekRules
+    ? otherViols.length > 0 || dayAdjustments.length > 0 || significantDailyCleaning.length > 0
+    : otherViols.length > 0;
+  const combinedOtherPts = rawOtherViolSum + adjSum + dailyCleaningSum;
   const ptsOther: number | null = hasOtherData
-    ? rawOtherViolSum + adjSum + dailyCleaningSum
+    ? useLiveWeekRules && combinedOtherPts === 0
+      ? null
+      : combinedOtherPts
     : null;
 
   let textOther = '';
   let otherRichLines: OtherStyledLine[] = [];
   if (allowPersonalDetails && hasOtherData) {
-    const groupOrder = ['Trễ', 'KĐP', 'Không phù hiệu', 'Giày dép', 'SDĐT', 'Cúp tiết', 'Xin về'];
-    const byGroup = new Map<string, ViolationRecord[]>();
-    for (const v of otherViols) {
-      const grp = getOtherViolationShortGroup(v);
-      const arr = byGroup.get(grp) || [];
-      arr.push(v);
-      byGroup.set(grp, arr);
-    }
-    const sortedGroupNames = Array.from(byGroup.keys()).sort((a, b) => {
-      const ia = groupOrder.indexOf(a);
-      const ib = groupOrder.indexOf(b);
-      if (ia >= 0 && ib >= 0) return ia - ib;
-      if (ia >= 0) return -1;
-      if (ib >= 0) return 1;
-      return a.localeCompare(b, 'vi');
-    });
+    if (!useLiveWeekRules) {
+      textOther = extractOriginalRawCellText(otherViols);
+    } else {
+      const groupOrder = ['Trễ', 'KĐP', 'Không phù hiệu', 'Giày dép', 'SDĐT', 'Cúp tiết', 'Xin về'];
+      const byGroup = new Map<string, ViolationRecord[]>();
+      for (const v of otherViols) {
+        const grp = getOtherViolationShortGroup(v);
+        const arr = byGroup.get(grp) || [];
+        arr.push(v);
+        byGroup.set(grp, arr);
+      }
+      const sortedGroupNames = Array.from(byGroup.keys()).sort((a, b) => {
+        const ia = groupOrder.indexOf(a);
+        const ib = groupOrder.indexOf(b);
+        if (ia >= 0 && ib >= 0) return ia - ib;
+        if (ia >= 0) return -1;
+        if (ib >= 0) return 1;
+        return a.localeCompare(b, 'vi');
+      });
 
-    const lines: string[] = sortedGroupNames
-      .map((grp) => {
-        const names = formatStudentListSemicolon(byGroup.get(grp) || []);
-        return names ? `- ${grp}: ${names}.` : '';
-      })
-      .filter(Boolean);
+      const lines: string[] = sortedGroupNames
+        .map((grp) => {
+          const names = formatStudentListSemicolon(byGroup.get(grp) || []);
+          return names ? `- ${grp}: ${names}.` : '';
+        })
+        .filter(Boolean);
 
-    const dailyCleaningLabels: Record<string, string> = {
-      classroom: 'Vệ sinh hằng ngày',
-      hallway: 'Vệ sinh hành lang',
-      assigned_area: 'Khu vực phân công',
-      campus_landscape: 'Cảnh quan trường học',
-    };
-    for (const c of significantDailyCleaning) {
-      const catLabel = dailyCleaningLabels[c.category] || 'Vệ sinh hằng ngày';
-      const statusLabel = c.status === 'not_ensured' ? 'Chưa đảm bảo' : 'Đảm bảo';
-      const noteParts = [c.notes?.trim(), c.evidenceNote?.trim()].filter((x): x is string => Boolean(x));
-      const uniqueNotes = Array.from(new Set(noteParts));
-      const noteText = uniqueNotes.length > 0 ? ` (${uniqueNotes.join('; ')})` : '';
-      const ptsText = c.points !== 0 ? ` (${c.points > 0 ? `+${c.points}` : c.points}đ)` : '';
-      lines.push(`- ${catLabel}: ${statusLabel}${ptsText}${noteText}`);
-    }
+      const dailyCleaningLabels: Record<string, string> = {
+        classroom: 'Vệ sinh hằng ngày',
+        hallway: 'Vệ sinh hành lang',
+        assigned_area: 'Khu vực phân công',
+        campus_landscape: 'Cảnh quan trường học',
+      };
+      for (const c of significantDailyCleaning) {
+        const catLabel = dailyCleaningLabels[c.category] || 'Vệ sinh hằng ngày';
+        const statusLabel = c.status === 'not_ensured' ? 'Chưa đảm bảo' : 'Đảm bảo';
+        const noteParts = [c.notes?.trim(), c.evidenceNote?.trim()].filter((x): x is string => Boolean(x));
+        const uniqueNotes = Array.from(new Set(noteParts));
+        const noteText = uniqueNotes.length > 0 ? ` (${uniqueNotes.join('; ')})` : '';
+        const ptsText = c.points !== 0 ? ` (${c.points > 0 ? `+${c.points}` : c.points}đ)` : '';
+        lines.push(`- ${catLabel}: ${statusLabel}${ptsText}${noteText}`);
+      }
 
-    for (const b of dayAdjustments) {
-      if (b.reason) {
-        const sign = b.points > 0 ? `+${b.points}` : `${b.points}`;
-        const normReason = removeVietnameseTones(b.reason);
-        if (normReason.includes('khong nop sdb')) {
-          lines.push(`- ${b.reason} (${sign}đ)`);
-        } else {
-          lines.push(`- Điều chỉnh (${sign}đ): ${b.reason}`);
+      for (const b of dayAdjustments) {
+        if (b.reason) {
+          const sign = b.points > 0 ? `+${b.points}` : `${b.points}`;
+          const normReason = removeVietnameseTones(b.reason);
+          if (normReason.includes('khong nop sdb')) {
+            lines.push(`- ${b.reason} (${sign}đ)`);
+          } else {
+            lines.push(`- Điều chỉnh (${sign}đ): ${b.reason}`);
+          }
         }
       }
+      textOther = lines.join('\n');
+      otherRichLines = lines.map((line) => ({
+        text: line,
+        color: getOtherLineColorArgb(line),
+      }));
     }
-    textOther = lines.join('\n');
-    otherRichLines = lines.map((line) => ({
-      text: line,
-      color: getOtherLineColorArgb(line),
-    }));
   }
 
   const componentSum =
@@ -411,7 +465,7 @@ function aggregateClassDayData(params: {
     ptsOther !== null;
 
   // In historical snapshots, dayScores[dayISO] already includes lesson penalties;
-  // in live computed WeeklyResults, dayScores[dayISO] only holds violations + daily_adjustments.
+  // in live computed WeeklyResults, dayScores[dayISO] only holds violations + daily_adjustments + daily cleaning.
   const effectiveWebsiteDayScore =
     websiteDayScore !== undefined
       ? isHistoricalSnapshot
@@ -420,14 +474,17 @@ function aggregateClassDayData(params: {
       : undefined;
 
   let dayTotal: number | null = null;
-  if (hasAnyCellData) {
-    dayTotal = effectiveWebsiteDayScore !== undefined ? effectiveWebsiteDayScore : componentSum;
-  } else if (effectiveWebsiteDayScore !== undefined && Math.abs(effectiveWebsiteDayScore) > 0.001) {
+  if (useLiveWeekRules) {
+    dayTotal = componentSum;
+  } else if (effectiveWebsiteDayScore !== undefined) {
     dayTotal = effectiveWebsiteDayScore;
+  } else if (hasAnyCellData) {
+    dayTotal = componentSum;
   }
 
-  const canUseDayFormula =
-    dayTotal !== null && hasAnyCellData && Math.abs(componentSum - dayTotal) < 0.001;
+  const canUseDayFormula = useLiveWeekRules
+    ? true
+    : dayTotal !== null && hasAnyCellData && Math.abs(componentSum - dayTotal) < 0.001;
 
   return {
     ptsP,
@@ -441,6 +498,7 @@ function aggregateClassDayData(params: {
     ptsOther,
     textOther,
     otherRichLines,
+    componentSum,
     dayTotal,
     canUseDayFormula,
   };
@@ -642,6 +700,38 @@ function getFlowerbedAndCleaningNotes(
   return pieces.join('\n');
 }
 
+function getFlowerbedNotes(
+  clsId: string,
+  weekId: string,
+  cleaningRecords: CleaningRecord[]
+): string {
+  const recs = cleaningRecords.filter(
+    (c) =>
+      !c.deleted &&
+      c.weekId === weekId &&
+      c.classId === clsId &&
+      c.category === 'flowerbed'
+  );
+  const pieces: string[] = [];
+  for (const c of recs) {
+    const nt = (c.notes || '').trim();
+    const ev = (c.evidenceNote || '').trim();
+    if (
+      nt &&
+      !nt.startsWith('Vệ sinh cuối tuần (TUẦN') &&
+      !nt.startsWith('Bồn hoa (TUẦN') &&
+      !nt.startsWith('Nguồn TUẦN') &&
+      !pieces.includes(nt)
+    ) {
+      pieces.push(nt);
+    }
+    if (ev && !pieces.includes(ev)) {
+      pieces.push(ev);
+    }
+  }
+  return pieces.join('\n');
+}
+
 function writeBannerHeaderBlock(
   sheet: ExcelJS.Worksheet,
   settings: SettingPublic,
@@ -780,6 +870,7 @@ function buildStandardWeek4PlusSheet(params: {
     allowedClassIds,
   } = params;
 
+  const useLiveWeekRules = week.weekNumber >= 15 && !week.isHistorical;
   const sheetName = `TUẦN ${pad2(week.weekNumber)}`;
   const sheet = wb.addWorksheet(sheetName, {
     views: [{ state: 'frozen', xSplit: 1, ySplit: 8, topLeftCell: 'B9', activeCell: 'B9', showGridLines: true }],
@@ -791,8 +882,9 @@ function buildStandardWeek4PlusSheet(params: {
     6
   );
 
-  // Detect whether any class has non-zero movementScore / otherScore outside standard CN..CR
-  // Note: for live (non-historical) weeks, res.dayScores excludes lessonPenalty, so add dayLessonPenalty to sumDays.
+  // Detect whether any class has non-zero adjustments outside standard template columns.
+  // For Week 15+ (useLiveWeekRules), CS is dedicated to "PHONG TRÀO" (from "4. Phong trào và hội thi"),
+  // Total moves to CT (98), and Rank moves to CU (99).
   const startScore = week.startScore ?? 200;
   let hasExtraAdjustments = false;
   for (const spec of LEGACY_ORDERED_CLASSES) {
@@ -808,14 +900,16 @@ function buildStandardWeek4PlusSheet(params: {
       (res.weekendCleaningScore ?? 0) +
       (res.flowerbedScore ?? 0) +
       (res.volunteerScore ?? 0) +
-      (res.themeScore ?? 0);
+      (res.themeScore ?? 0) +
+      (useLiveWeekRules ? (res.movementScore ?? 0) : 0);
     if (Math.abs(res.totalScore - expectedFromTemplate) > 0.01) {
       hasExtraAdjustments = true;
       break;
     }
   }
 
-  const maxCol = hasExtraAdjustments ? 100 : 98; // 98 = CT, 100 = CV
+  const baseMaxCol = useLiveWeekRules ? 99 : 98; // Live Week 15+: CU=99; Weeks 4-14: CT=98
+  const maxCol = hasExtraAdjustments ? baseMaxCol + 2 : baseMaxCol;
 
   sheet.pageSetup = {
     paperSize: 9,
@@ -946,12 +1040,21 @@ function buildStandardWeek4PlusSheet(params: {
 
   sumVertical(95, 'LAO ĐỘNG TÌNH NGUYỆN');
   sumVertical(96, 'CHỦ ĐIỂM');
-  sumVertical(97, 'TỔNG ĐIỂM', 'FFFEF08A');
-  sumVertical(98, 'HẠNG', 'FFBBF7D0');
-
-  if (hasExtraAdjustments) {
-    sumVertical(99, 'PHONG TRÀO / Đ.CHỈNH KHÁC', 'FFE0E7FF');
-    sumVertical(100, 'GHI CHÚ CHÊNH LỆCH', 'FFE0E7FF');
+  if (useLiveWeekRules) {
+    sumVertical(97, 'PHONG TRÀO', 'FFE0E7FF');
+    sumVertical(98, 'TỔNG ĐIỂM', 'FFFEF08A');
+    sumVertical(99, 'HẠNG', 'FFBBF7D0');
+    if (hasExtraAdjustments) {
+      sumVertical(100, 'Đ.CHỈNH KHÁC', 'FFE0E7FF');
+      sumVertical(101, 'GHI CHÚ CHÊNH LỆCH', 'FFE0E7FF');
+    }
+  } else {
+    sumVertical(97, 'TỔNG ĐIỂM', 'FFFEF08A');
+    sumVertical(98, 'HẠNG', 'FFBBF7D0');
+    if (hasExtraAdjustments) {
+      sumVertical(99, 'PHONG TRÀO / Đ.CHỈNH KHÁC', 'FFE0E7FF');
+      sumVertical(100, 'GHI CHÚ CHÊNH LỆCH', 'FFE0E7FF');
+    }
   }
 
   // Grade Separator Banners at exact rows 20 & 31
@@ -1024,6 +1127,7 @@ function buildStandardWeek4PlusSheet(params: {
             classStudentMap,
             websiteDayScore,
             isHistoricalSnapshot: Boolean(res?.isHistoricalSnapshot),
+            useLiveWeekRules,
             allowPersonalDetails: isAllowed,
           })
         : {
@@ -1038,15 +1142,19 @@ function buildStandardWeek4PlusSheet(params: {
             ptsOther: null,
             textOther: '',
             otherRichLines: [],
+            componentSum: 0,
             dayTotal: null,
             canUseDayFormula: false,
           };
 
-      if (dayData.dayTotal !== null) {
+      if (useLiveWeekRules && isAllowed) {
+        sum6DaysFromCells += dayData.componentSum;
+      } else if (dayData.dayTotal !== null) {
         sum6DaysFromCells += dayData.dayTotal;
       }
 
       const missingLessonA =
+        useLiveWeekRules &&
         isAllowed &&
         !week.holidays?.includes(dayISO) &&
         (!dayData.countA || dayData.countA <= 0);
@@ -1131,10 +1239,23 @@ function buildStandardWeek4PlusSheet(params: {
         numFmt: '0',
       });
 
-      applyOtherCellRichText(sheet.getCell(r, sc + 12), dayData.otherRichLines);
+      const otherTextCell = sheet.getCell(r, sc + 12);
+      if (useLiveWeekRules) {
+        applyOtherCellRichText(otherTextCell, dayData.otherRichLines);
+      } else {
+        otherTextCell.value = dayData.textOther || null;
+        applyCellStyle(otherTextCell, { align: 'left', wrap: true, size: 10 });
+      }
 
       const dayTotCell = sheet.getCell(r, sc + 13);
-      if (dayData.dayTotal !== null) {
+      if (useLiveWeekRules && isAllowed) {
+        // Apply the exact same daily total SUM formula as 12A1 Friday (e.g. SUM(E9,G9,J9:M9))
+        // uniformly across all 31 classes and all 6 days (Fri-Thu).
+        dayTotCell.value = {
+          formula: `SUM(${colLetter(sc + 3)}${r},${colLetter(sc + 5)}${r},${colLetter(sc + 8)}${r}:${colLetter(sc + 11)}${r})`,
+          result: dayData.componentSum,
+        };
+      } else if (dayData.dayTotal !== null) {
         if (dayData.canUseDayFormula) {
           dayTotCell.value = {
             formula: `SUM(${colLetter(sc + 3)}${r},${colLetter(sc + 5)}${r},${colLetter(sc + 8)}${r}:${colLetter(sc + 11)}${r})`,
@@ -1146,11 +1267,12 @@ function buildStandardWeek4PlusSheet(params: {
       } else {
         dayTotCell.value = null;
       }
+      const displayDayTotal = useLiveWeekRules && isAllowed ? dayData.componentSum : dayData.dayTotal;
       applyCellStyle(dayTotCell, {
         bold: true,
         align: 'center',
         fill: 'FFF8FAFC',
-        color: dayData.dayTotal && dayData.dayTotal < 0 ? 'FFB91C1C' : 'FF0F172A',
+        color: displayDayTotal && displayDayTotal < 0 ? 'FFB91C1C' : 'FF0F172A',
         numFmt: '0',
       });
 
@@ -1158,7 +1280,7 @@ function buildStandardWeek4PlusSheet(params: {
       wrapWidthsForHeight.push(20, 20, 28);
     });
 
-    // Weekly summary CN(92)..CT(98)
+    // Weekly summary CN(92)..CT(98) (and CU=99 for Week 15+ with CS=PHONG TRÀO)
     const wkndRecs = cleaningRecords.filter(
       (c) => !c.deleted && c.weekId === week.id && c.classId === cls.id && c.category === 'weekend_cleaning' && c.status !== 'not_checked'
     );
@@ -1169,10 +1291,19 @@ function buildStandardWeek4PlusSheet(params: {
     const flwScore = isAllowed && res ? (res.flowerbedScore ?? 0) : null;
     const volScore = isAllowed && res ? (res.volunteerScore ?? 0) : null;
     const themeScore = isAllowed && res ? (res.themeScore ?? 0) : null;
-    const flwNote = isAllowed ? getFlowerbedAndCleaningNotes(cls.id, week.id, cleaningRecords) : '';
+    const movScore = isAllowed && res ? (res.movementScore ?? 0) : null;
+    const flwNote = isAllowed
+      ? useLiveWeekRules
+        ? getFlowerbedNotes(cls.id, week.id, cleaningRecords)
+        : getFlowerbedAndCleaningNotes(cls.id, week.id, cleaningRecords)
+      : '';
 
     const showZeroOrNull = (val: number | null, hasExplicit: boolean): number | null => {
       if (val === null) return null;
+      if (useLiveWeekRules) {
+        // Week 15+: display only non-zero points (positive or negative); 0 stays blank
+        return val !== 0 ? val : null;
+      }
       if (val !== 0 || hasExplicit) return val;
       return null;
     };
@@ -1185,12 +1316,21 @@ function buildStandardWeek4PlusSheet(params: {
     const coVal = showZeroOrNull(flwScore, flwRecs.length > 0);
     const cqVal = showZeroOrNull(volScore, hasVolExplicit);
     const crVal = showZeroOrNull(themeScore, bonusRecords.some((b) => !b.deleted && b.weekId === week.id && b.classId === cls.id && b.category === 'theme'));
+    const csMovVal = useLiveWeekRules ? showZeroOrNull(movScore, false) : null;
 
     sheet.getCell(r, 92).value = cnVal;
-    applyCellStyle(sheet.getCell(r, 92), { align: 'center', numFmt: '0' });
+    applyCellStyle(sheet.getCell(r, 92), {
+      align: 'center',
+      color: cnVal && cnVal < 0 ? 'FFB91C1C' : 'FF0F172A',
+      numFmt: '0',
+    });
 
     sheet.getCell(r, 93).value = coVal;
-    applyCellStyle(sheet.getCell(r, 93), { align: 'center', numFmt: '0' });
+    applyCellStyle(sheet.getCell(r, 93), {
+      align: 'center',
+      color: coVal && coVal < 0 ? 'FFB91C1C' : 'FF0F172A',
+      numFmt: '0',
+    });
 
     sheet.getCell(r, 94).value = flwNote || null;
     applyCellStyle(sheet.getCell(r, 94), { align: 'left', wrap: true, size: 10 });
@@ -1198,13 +1338,37 @@ function buildStandardWeek4PlusSheet(params: {
     wrapWidthsForHeight.push(24);
 
     sheet.getCell(r, 95).value = cqVal;
-    applyCellStyle(sheet.getCell(r, 95), { align: 'center', numFmt: '0' });
+    applyCellStyle(sheet.getCell(r, 95), {
+      align: 'center',
+      color: cqVal && cqVal < 0 ? 'FFB91C1C' : 'FF0F172A',
+      numFmt: '0',
+    });
 
     sheet.getCell(r, 96).value = crVal;
-    applyCellStyle(sheet.getCell(r, 96), { align: 'center', numFmt: '0' });
+    applyCellStyle(sheet.getCell(r, 96), {
+      align: 'center',
+      color: crVal && crVal < 0 ? 'FFB91C1C' : 'FF0F172A',
+      numFmt: '0',
+    });
 
-    const csCell = sheet.getCell(r, 97); // CS
-    const ctCell = sheet.getCell(r, 98); // CT
+    const totalColIdx = useLiveWeekRules ? 98 : 97; // CT for Week 15+, CS for Weeks 4-14
+    const rankColIdx = useLiveWeekRules ? 99 : 98;  // CU for Week 15+, CT for Weeks 4-14
+    const extraColIdx = useLiveWeekRules ? 100 : 99;
+    const extraNoteColIdx = useLiveWeekRules ? 101 : 100;
+    const totalColLtr = colLetter(totalColIdx);
+    const extraColLtr = colLetter(extraColIdx);
+
+    if (useLiveWeekRules) {
+      sheet.getCell(r, 97).value = csMovVal;
+      applyCellStyle(sheet.getCell(r, 97), {
+        align: 'center',
+        color: csMovVal && csMovVal < 0 ? 'FFB91C1C' : csMovVal && csMovVal > 0 ? 'FF15803D' : 'FF0F172A',
+        numFmt: '0',
+      });
+    }
+
+    const totalCell = sheet.getCell(r, totalColIdx);
+    const rankCell = sheet.getCell(r, rankColIdx);
 
     if (isAllowed && res) {
       const baseFormulaSum =
@@ -1213,73 +1377,77 @@ function buildStandardWeek4PlusSheet(params: {
         (cnVal ?? 0) +
         (coVal ?? 0) +
         (cqVal ?? 0) +
-        (crVal ?? 0);
+        (crVal ?? 0) +
+        (useLiveWeekRules ? (csMovVal ?? 0) : 0);
       const diff = Number((res.totalScore - baseFormulaSum).toFixed(2));
-      const baseExpr = `${res.startScore ?? startScore}+O${r}+AD${r}+AS${r}+BH${r}+BW${r}+CL${r}+CN${r}+CO${r}+CQ${r}+CR${r}`;
+      const baseExpr = useLiveWeekRules
+        ? `${res.startScore ?? startScore}+O${r}+AD${r}+AS${r}+BH${r}+BW${r}+CL${r}+CN${r}+CO${r}+CQ${r}+CR${r}+CS${r}`
+        : `${res.startScore ?? startScore}+O${r}+AD${r}+AS${r}+BH${r}+BW${r}+CL${r}+CN${r}+CO${r}+CQ${r}+CR${r}`;
 
       if (hasExtraAdjustments) {
-        const isWeek15 = week.id === 'week_15' || week.weekNumber === 15;
         const diffNotes: string[] = [];
-        if (!isWeek15 && res.movementScore) diffNotes.push(`Phong trào: ${res.movementScore > 0 ? `+${res.movementScore}` : res.movementScore}`);
-        const clsActs = isWeek15
-          ? []
-          : participations.filter((p) => !p.deleted && p.weekId === week.id && p.classId === cls.id && p.points);
-        if (clsActs.length > 0 && !res.movementScore) {
-          diffNotes.push(`Hoạt động: ${clsActs.map((a) => a.achievement || a.points).join(', ')}`);
+        if (!useLiveWeekRules) {
+          if (res.movementScore) diffNotes.push(`Phong trào: ${res.movementScore > 0 ? `+${res.movementScore}` : res.movementScore}`);
+          const clsActs = participations.filter((p) => !p.deleted && p.weekId === week.id && p.classId === cls.id && p.points);
+          if (clsActs.length > 0 && !res.movementScore) {
+            diffNotes.push(`Hoạt động: ${clsActs.map((a) => a.achievement || a.points).join(', ')}`);
+          }
         }
         if (res.otherScore) diffNotes.push(`Điều chỉnh khác: ${res.otherScore > 0 ? `+${res.otherScore}` : res.otherScore}`);
         const daySumWebsite = Object.values(res.dayScores || {}).reduce((a, b) => a + b, 0);
-        const residual = Number((diff - (res.movementScore ?? 0) - (res.otherScore ?? 0)).toFixed(2));
+        const residual = Number(
+          (diff - (useLiveWeekRules ? 0 : (res.movementScore ?? 0)) - (res.otherScore ?? 0)).toFixed(2)
+        );
         if (Math.abs(residual) > 0.01 && Math.abs(daySumWebsite - sum6DaysFromCells) > 0.01) {
           diffNotes.push(`Ngày ngoài 6 khối: ${residual > 0 ? `+${residual}` : residual}`);
         } else if (Math.abs(residual) > 0.01) {
           diffNotes.push(`Chênh lệch khác: ${residual > 0 ? `+${residual}` : residual}`);
         }
 
-        sheet.getCell(r, 99).value = diff !== 0 ? diff : null;
-        applyCellStyle(sheet.getCell(r, 99), { align: 'center', numFmt: '0' });
-        sheet.getCell(r, 100).value = diffNotes.join('; ') || null;
-        applyCellStyle(sheet.getCell(r, 100), { align: 'left', wrap: true, size: 10 });
+        sheet.getCell(r, extraColIdx).value = diff !== 0 ? diff : null;
+        applyCellStyle(sheet.getCell(r, extraColIdx), { align: 'center', numFmt: '0' });
+        sheet.getCell(r, extraNoteColIdx).value = diffNotes.join('; ') || null;
+        applyCellStyle(sheet.getCell(r, extraNoteColIdx), { align: 'left', wrap: true, size: 10 });
         wrapTextsForHeight.push(diffNotes.join('; '));
         wrapWidthsForHeight.push(24);
 
-        csCell.value = {
-          formula: `${baseExpr}+CU${r}`,
+        totalCell.value = {
+          formula: `${baseExpr}+${extraColLtr}${r}`,
           result: res.totalScore,
         };
-      } else if (Math.abs(diff) < 0.01) {
-        csCell.value = {
+      } else if (useLiveWeekRules || Math.abs(diff) < 0.01) {
+        totalCell.value = {
           formula: baseExpr,
-          result: res.totalScore,
+          result: Math.abs(diff) < 0.01 ? res.totalScore : baseFormulaSum,
         };
       } else {
-        csCell.value = res.totalScore;
+        totalCell.value = res.totalScore;
       }
 
       const grMeta = gradeRanges.find((g) => g.grade === spec.grade)!;
-      if (gradeRankFormulaSafe.get(spec.grade)) {
-        ctCell.value = {
-          formula: `RANK(CS${r},$CS$${grMeta.startRow}:$CS$${grMeta.endRow},0)`,
+      if (useLiveWeekRules || gradeRankFormulaSafe.get(spec.grade)) {
+        rankCell.value = {
+          formula: `RANK(${totalColLtr}${r},$${totalColLtr}$${grMeta.startRow}:$${totalColLtr}$${grMeta.endRow},0)`,
           result: res.rank,
         };
       } else {
-        ctCell.value = res.rank;
+        rankCell.value = res.rank;
       }
     } else {
-      csCell.value = null;
-      ctCell.value = null;
+      totalCell.value = null;
+      rankCell.value = null;
     }
 
     const isLow = Boolean(res && res.totalScore < (week.laborPenaltyThreshold ?? 150));
     const isTop = Boolean(res && (res.isTopOfGrade || res.rank === 1));
-    applyCellStyle(csCell, {
+    applyCellStyle(totalCell, {
       bold: true,
       fill: 'FFFEF9C3',
       align: 'center',
       color: isLow ? 'FFDC2626' : isTop ? 'FF15803D' : 'FF1E3A8A',
       numFmt: '0',
     });
-    applyCellStyle(ctCell, {
+    applyCellStyle(rankCell, {
       bold: true,
       fill: isTop ? 'FFDCFCE7' : 'FFF8FAFC',
       align: 'center',
@@ -1325,11 +1493,21 @@ function buildStandardWeek4PlusSheet(params: {
   sheet.getColumn(94).width = 24;   // CP
   sheet.getColumn(95).width = 11.5; // CQ
   sheet.getColumn(96).width = 10;   // CR
-  sheet.getColumn(97).width = 11;   // CS
-  sheet.getColumn(98).width = 7.5;  // CT
-  if (hasExtraAdjustments) {
-    sheet.getColumn(99).width = 12;
-    sheet.getColumn(100).width = 24;
+  if (useLiveWeekRules) {
+    sheet.getColumn(97).width = 11.5; // CS: PHONG TRÀO
+    sheet.getColumn(98).width = 11;   // CT: TỔNG ĐIỂM
+    sheet.getColumn(99).width = 7.5;  // CU: HẠNG
+    if (hasExtraAdjustments) {
+      sheet.getColumn(100).width = 12;
+      sheet.getColumn(101).width = 24;
+    }
+  } else {
+    sheet.getColumn(97).width = 11;   // CS: TỔNG ĐIỂM
+    sheet.getColumn(98).width = 7.5;  // CT: HẠNG
+    if (hasExtraAdjustments) {
+      sheet.getColumn(99).width = 12;
+      sheet.getColumn(100).width = 24;
+    }
   }
 }
 
@@ -1363,6 +1541,7 @@ function buildWeek3LegacySheet(params: {
     allowedClassIds,
   } = params;
 
+  const useLiveWeekRules = week.weekNumber >= 15 && !week.isHistorical;
   const sheet = wb.addWorksheet(`TUẦN ${pad2(week.weekNumber)}`, {
     views: [{ state: 'frozen', xSplit: 2, ySplit: 8, topLeftCell: 'C9', activeCell: 'C9', showGridLines: true }],
   });
@@ -1530,6 +1709,7 @@ function buildWeek3LegacySheet(params: {
             classStudentMap,
             websiteDayScore: res?.dayScores?.[dayISO],
             isHistoricalSnapshot: Boolean(res?.isHistoricalSnapshot),
+            useLiveWeekRules,
             allowPersonalDetails: isAllowed,
           })
         : {
@@ -1544,13 +1724,19 @@ function buildWeek3LegacySheet(params: {
             ptsOther: null,
             textOther: '',
             otherRichLines: [],
+            componentSum: 0,
             dayTotal: null,
             canUseDayFormula: false,
           };
 
-      if (dayData.dayTotal !== null) sumDays += dayData.dayTotal;
+      if (useLiveWeekRules && isAllowed) {
+        sumDays += dayData.componentSum;
+      } else if (dayData.dayTotal !== null) {
+        sumDays += dayData.dayTotal;
+      }
 
       const missingLessonA =
+        useLiveWeekRules &&
         isAllowed &&
         !week.holidays?.includes(dayISO) &&
         (!dayData.countA || dayData.countA <= 0);
@@ -1581,10 +1767,21 @@ function buildWeek3LegacySheet(params: {
       applyCellStyle(sheet.getCell(r, sc + 10), { align: 'center', numFmt: '0', fill: lessonFill });
       sheet.getCell(r, sc + 11).value = dayData.ptsOther;
       applyCellStyle(sheet.getCell(r, sc + 11), { align: 'center', numFmt: '0' });
-      applyOtherCellRichText(sheet.getCell(r, sc + 12), dayData.otherRichLines);
+      const w3OtherCell = sheet.getCell(r, sc + 12);
+      if (useLiveWeekRules) {
+        applyOtherCellRichText(w3OtherCell, dayData.otherRichLines);
+      } else {
+        w3OtherCell.value = dayData.textOther || null;
+        applyCellStyle(w3OtherCell, { align: 'left', wrap: true, size: 10 });
+      }
 
       const dtCell = sheet.getCell(r, sc + 13);
-      if (dayData.dayTotal !== null && dayData.canUseDayFormula) {
+      if (useLiveWeekRules && isAllowed) {
+        dtCell.value = {
+          formula: `SUM(${colLetter(sc + 3)}${r},${colLetter(sc + 5)}${r},${colLetter(sc + 8)}${r}:${colLetter(sc + 11)}${r})`,
+          result: dayData.componentSum,
+        };
+      } else if (dayData.dayTotal !== null && dayData.canUseDayFormula) {
         dtCell.value = {
           formula: `SUM(${colLetter(sc + 3)}${r},${colLetter(sc + 5)}${r},${colLetter(sc + 8)}${r}:${colLetter(sc + 11)}${r})`,
           result: dayData.dayTotal,
@@ -1713,6 +1910,7 @@ function buildWeek1To2LegacySheet(params: {
     allowedClassIds,
   } = params;
 
+  const useLiveWeekRules = week.weekNumber >= 15 && !week.isHistorical;
   const sheet = wb.addWorksheet(`TUẦN ${pad2(week.weekNumber)}`, {
     views: [{ state: 'frozen', xSplit: 2, ySplit: 8, topLeftCell: 'C9', activeCell: 'C9', showGridLines: true }],
   });
@@ -1836,7 +2034,7 @@ function buildWeek1To2LegacySheet(params: {
     const sumC = clsLessons.length > 0 ? clsLessons.reduce((a, l) => a + (l.countC || 0), 0) : null;
     const sumD = clsLessons.length > 0 ? clsLessons.reduce((a, l) => a + (l.countD || 0), 0) : null;
 
-    const missingLessonA12 = isAllowed && (!sumA || sumA <= 0);
+    const missingLessonA12 = useLiveWeekRules && isAllowed && (!sumA || sumA <= 0);
     const lessonFill12 = missingLessonA12 ? 'FFFFFF00' : undefined;
 
     sheet.getCell(r, 1).value = spec.stt;
@@ -1896,75 +2094,87 @@ function buildWeek1To2LegacySheet(params: {
         .map((v) => v.id)
     );
     const gOther = pickByPred((v) => !usedIds.has(v.id));
-    const gOtherLines: string[] = [];
-    if (gOther.txt) {
-      gOtherLines.push(`- ${gOther.txt}`);
-    }
-
-    // Include daily cleaning deductions (classroom, etc.) in "Vi phạm khác" for Weeks 1-2
-    const clsDailyCleaning = isAllowed
-      ? cleaningRecords.filter(
-          (c) =>
-            !c.deleted &&
-            c.weekId === week.id &&
-            c.classId === cls.id &&
-            c.category !== 'weekend_cleaning' &&
-            c.category !== 'flowerbed' &&
-            c.category !== 'volunteer_labor' &&
-            c.status !== 'not_checked'
-        )
-      : [];
-    const dailyClnSum = clsDailyCleaning.reduce((a, c) => a + (c.points || 0), 0);
-    const sigDailyCln = clsDailyCleaning.filter(
-      (c) =>
-        (c.points || 0) !== 0 ||
-        c.status === 'not_ensured' ||
-        Boolean((c.notes || '').trim()) ||
-        Boolean((c.evidenceNote || '').trim())
-    );
-    if (dailyClnSum <= 0 && sigDailyCln.length > 0) {
-      const extraDeduct = Math.abs(dailyClnSum);
-      if (extraDeduct > 0) {
-        gOther.pts = (gOther.pts ?? 0) + extraDeduct;
+    let gOtherRichLines: OtherStyledLine[] = [];
+    if (!useLiveWeekRules) {
+      gP.txt = extractOriginalRawCellText(clsViols.filter(isAbsenceP)) || gP.txt;
+      gK.txt = extractOriginalRawCellText(clsViols.filter(isAbsenceK)) || gK.txt;
+      gXV.txt = extractOriginalRawCellText(clsViols.filter((v) => v.violationTypeId === 'vt_xin_ve' || removeVietnameseTones(v.violationTypeName).includes('xin ve'))) || gXV.txt;
+      gLate.txt = extractOriginalRawCellText(clsViols.filter((v) => v.violationTypeId === 'vt_di_tre' || removeVietnameseTones(v.violationTypeName).includes('di tre'))) || gLate.txt;
+      gUni.txt = extractOriginalRawCellText(clsViols.filter((v) => v.violationTypeId === 'vt_dong_phuc' || v.violationTypeId === 'vt_phu_hieu' || v.violationTypeId === 'vt_giay_dep' || removeVietnameseTones(v.violationTypeName).includes('dong phuc'))) || gUni.txt;
+      gPhone.txt = extractOriginalRawCellText(clsViols.filter((v) => v.violationTypeId === 'vt_dien_thoai' || removeVietnameseTones(v.violationTypeName).includes('dien thoai'))) || gPhone.txt;
+      gSkip.txt = extractOriginalRawCellText(clsViols.filter((v) => v.violationTypeId === 'vt_cup_tiet' || removeVietnameseTones(v.violationTypeName).includes('cup tiet'))) || gSkip.txt;
+      gOther.txt = extractOriginalRawCellText(clsViols.filter((v) => !usedIds.has(v.id))) || gOther.txt;
+    } else {
+      const gOtherLines: string[] = [];
+      if (gOther.txt) {
+        gOtherLines.push(`- ${gOther.txt}`);
       }
-      const dailyNotes = sigDailyCln.map((c) => {
-        const statusLabel = c.status === 'not_ensured' ? 'Chưa đảm bảo' : 'Đảm bảo';
-        const noteParts = [c.notes?.trim(), c.evidenceNote?.trim()].filter((x): x is string => Boolean(x));
-        const uniqueNotes = Array.from(new Set(noteParts));
-        const noteStr = uniqueNotes.length > 0 ? ` (${uniqueNotes.join('; ')})` : '';
-        return `- Vệ sinh hằng ngày (${formatDateDDMMYYYY(c.date)}): ${statusLabel}${noteStr}`;
-      });
-      gOtherLines.push(...dailyNotes);
-    }
 
-    const clsDailyAdj = isAllowed
-      ? bonusRecords.filter(
-          (b) =>
-            !b.deleted &&
-            b.weekId === week.id &&
-            b.classId === cls.id &&
-            b.category === 'daily_adjustment' &&
-            (b.points || 0) <= 0
-        )
-      : [];
-    if (clsDailyAdj.length > 0) {
-      const adjDeductSum = clsDailyAdj.reduce((a, b) => a + Math.abs(b.points || 0), 0);
-      if (adjDeductSum > 0) {
-        gOther.pts = (gOther.pts ?? 0) + adjDeductSum;
-      }
-      const adjNotes = clsDailyAdj
-        .filter((b) => b.reason)
-        .map((b) => {
-          const dateStr = b.date ? ` (${formatDateDDMMYYYY(b.date)})` : '';
-          return `- ${b.reason}${dateStr}: ${b.points}đ`;
+      // Include daily cleaning deductions (classroom, etc.) in "Vi phạm khác" for live weeks
+      const clsDailyCleaning = isAllowed
+        ? cleaningRecords.filter(
+            (c) =>
+              !c.deleted &&
+              c.weekId === week.id &&
+              c.classId === cls.id &&
+              c.category !== 'weekend_cleaning' &&
+              c.category !== 'flowerbed' &&
+              c.category !== 'volunteer_labor' &&
+              c.status !== 'not_checked'
+          )
+        : [];
+      const dailyClnSum = clsDailyCleaning.reduce((a, c) => a + (c.points || 0), 0);
+      const sigDailyCln = clsDailyCleaning.filter(
+        (c) =>
+          (c.points || 0) !== 0 ||
+          c.status === 'not_ensured' ||
+          Boolean((c.notes || '').trim()) ||
+          Boolean((c.evidenceNote || '').trim())
+      );
+      if (dailyClnSum <= 0 && sigDailyCln.length > 0) {
+        const extraDeduct = Math.abs(dailyClnSum);
+        if (extraDeduct > 0) {
+          gOther.pts = (gOther.pts ?? 0) + extraDeduct;
+        }
+        const dailyNotes = sigDailyCln.map((c) => {
+          const statusLabel = c.status === 'not_ensured' ? 'Chưa đảm bảo' : 'Đảm bảo';
+          const noteParts = [c.notes?.trim(), c.evidenceNote?.trim()].filter((x): x is string => Boolean(x));
+          const uniqueNotes = Array.from(new Set(noteParts));
+          const noteStr = uniqueNotes.length > 0 ? ` (${uniqueNotes.join('; ')})` : '';
+          return `- Vệ sinh hằng ngày (${formatDateDDMMYYYY(c.date)}): ${statusLabel}${noteStr}`;
         });
-      gOtherLines.push(...adjNotes);
+        gOtherLines.push(...dailyNotes);
+      }
+
+      const clsDailyAdj = isAllowed
+        ? bonusRecords.filter(
+            (b) =>
+              !b.deleted &&
+              b.weekId === week.id &&
+              b.classId === cls.id &&
+              b.category === 'daily_adjustment' &&
+              (b.points || 0) <= 0
+          )
+        : [];
+      if (clsDailyAdj.length > 0) {
+        const adjDeductSum = clsDailyAdj.reduce((a, b) => a + Math.abs(b.points || 0), 0);
+        if (adjDeductSum > 0) {
+          gOther.pts = (gOther.pts ?? 0) + adjDeductSum;
+        }
+        const adjNotes = clsDailyAdj
+          .filter((b) => b.reason)
+          .map((b) => {
+            const dateStr = b.date ? ` (${formatDateDDMMYYYY(b.date)})` : '';
+            return `- ${b.reason}${dateStr}: ${b.points}đ`;
+          });
+        gOtherLines.push(...adjNotes);
+      }
+      gOther.txt = gOtherLines.join('\n');
+      gOtherRichLines = gOtherLines.map((line) => ({
+        text: line,
+        color: getOtherLineColorArgb(line),
+      }));
     }
-    gOther.txt = gOtherLines.join('\n');
-    const gOtherRichLines: OtherStyledLine[] = gOtherLines.map((line) => ({
-      text: line,
-      color: getOtherLineColorArgb(line),
-    }));
 
     const writePair = (c1: number, pair: { pts: number | null; txt: string }, fillColor?: string) => {
       sheet.getCell(r, c1).value = pair.pts;
@@ -1992,7 +2202,12 @@ function buildWeek1To2LegacySheet(params: {
     writePair(20, gSkip);
     sheet.getCell(r, 22).value = gOther.pts;
     applyCellStyle(sheet.getCell(r, 22), { align: 'center', numFmt: '0' });
-    applyOtherCellRichText(sheet.getCell(r, 23), gOtherRichLines);
+    if (useLiveWeekRules) {
+      applyOtherCellRichText(sheet.getCell(r, 23), gOtherRichLines);
+    } else {
+      sheet.getCell(r, 23).value = gOther.txt || null;
+      applyCellStyle(sheet.getCell(r, 23), { align: 'left', wrap: true, size: 10 });
+    }
 
     const clnNote = isAllowed ? getFlowerbedAndCleaningNotes(cls.id, week.id, cleaningRecords) : '';
     const clnPts = isAllowed && res ? (res.weekendCleaningScore ?? 0) : null;
@@ -2096,6 +2311,7 @@ export function buildLegacyWeeklyViolationsWorkbook(params: {
   participations: ActivityParticipation[];
   weeklyResults: WeeklyResult[];
   weeklyThemes: WeeklyTheme[];
+  historicalSheetSnapshots?: HistoricalSheetSnapshot[];
   allowedClassIds: Set<string>;
   isAdmin: boolean;
   isPublic?: boolean;
@@ -2117,12 +2333,21 @@ export function buildLegacyWeeklyViolationsWorkbook(params: {
     participations,
     weeklyResults,
     weeklyThemes,
+    historicalSheetSnapshots = [],
     allowedClassIds,
     isAdmin,
     isPublic = false,
   } = params;
 
   const sortedWeeks = [...selectedWeeks].sort((a, b) => a.weekNumber - b.weekNumber);
+  const snapshotByWeekId = new Map<string, HistoricalSheetSnapshot>();
+  for (const snap of historicalSheetSnapshots) {
+    if (snap.weekNumber >= 1 && snap.weekNumber <= 14) {
+      snapshotByWeekId.set(snap.weekId, snap);
+    }
+  }
+  const hasFullSchoolScope =
+    allowedClassIds.size >= Math.min(classes.length || 31, LEGACY_ORDERED_CLASSES.length);
 
   const classesByName = new Map<string, SchoolClass>();
   for (const c of classes) {
@@ -2145,20 +2370,37 @@ export function buildLegacyWeeklyViolationsWorkbook(params: {
   const skippedWeekNumbers: number[] = [];
 
   for (const week of sortedWeeks) {
-    const hasData = isPublic
-      ? weeklyResults.some((r) => r.weekId === week.id && r.published)
-      : weekHasExportableData({
-          week,
-          weeklyResults,
-          violations,
-          lessonRecords,
-          cleaningRecords,
-          bonusRecords,
-          participations,
-        });
+    const exactSnapshot =
+      week.weekNumber >= 1 && week.weekNumber <= 14 ? snapshotByWeekId.get(week.id) : undefined;
+    const hasData =
+      Boolean(exactSnapshot) ||
+      (isPublic
+        ? weeklyResults.some((r) => r.weekId === week.id && r.published)
+        : weekHasExportableData({
+            week,
+            weeklyResults,
+            violations,
+            lessonRecords,
+            cleaningRecords,
+            bonusRecords,
+            participations,
+          }));
     if (!hasData) {
       skippedWeekNumbers.push(week.weekNumber);
       continue;
+    }
+
+    // For Weeks 1-14 with a saved verbatim Excel snapshot, emit the exact uploaded sheet untouched!
+    if (exactSnapshot && hasFullSchoolScope && !isPublic) {
+      const restored = applyHistoricalSheetSnapshotToWorkbook(
+        wb,
+        exactSnapshot,
+        `TUẦN ${pad2(week.weekNumber)}`
+      );
+      if (restored) {
+        exportedWeekNumbers.push(week.weekNumber);
+        continue;
+      }
     }
 
     const resultsMap = resolveWeekResultsByClassId({
@@ -2287,6 +2529,7 @@ export async function exportLegacyWeeklyViolationsExcel(params: {
   participations: ActivityParticipation[];
   weeklyResults: WeeklyResult[];
   weeklyThemes: WeeklyTheme[];
+  historicalSheetSnapshots?: HistoricalSheetSnapshot[];
   allowedClassIds: Set<string>;
   isAdmin: boolean;
   isPublic?: boolean;

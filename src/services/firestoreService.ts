@@ -1060,6 +1060,7 @@ export interface HistoricalWriteOp {
   collectionName:
     | 'weeks'
     | 'weekly_results'
+    | 'historical_sheet_snapshots'
     | 'violations'
     | 'lesson_records'
     | 'cleaning_records'
@@ -1263,6 +1264,7 @@ export async function rollbackHistoricalImportBatch(log: ImportLog): Promise<{
   const safeDeletableCols = new Set([
     'weeks',
     'weekly_results',
+    'historical_sheet_snapshots',
     'violations',
     'lesson_records',
     'cleaning_records',

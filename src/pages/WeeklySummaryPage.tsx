@@ -106,13 +106,11 @@ export function WeeklySummaryPage() {
 
   const activeDays = selectedWeek?.activeDays || [];
 
-  const isWeek15 = selectedWeek?.id === 'week_15' || selectedWeek?.weekNumber === 15;
   const showMovementCol = useMemo(() => {
-    if (isWeek15) return false;
     return (['10', '11', '12'] as GradeLevel[]).some((g) =>
       (groupedResults[g] || []).some((r) => (r.movementScore ?? 0) !== 0)
     );
-  }, [isWeek15, groupedResults]);
+  }, [groupedResults]);
 
   const getGradeWinner = (grade: GradeLevel) => {
     const list = groupedResults[grade] || [];

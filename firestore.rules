@@ -383,6 +383,20 @@ service cloud.firestore {
         (!('updatedAt' in data) || isBoundedString(data.updatedAt, 0, 50));
     }
 
+    function isValidHistoricalSheetSnapshot(data) {
+      return data.keys().hasAll(['weekId', 'weekNumber', 'sheetName', 'schoolYearId', 'rowCount', 'colCount', 'snapshotJson', 'recordedByUid']) &&
+        data.keys().hasOnly(['weekId', 'weekNumber', 'sheetName', 'schoolYearId', 'rowCount', 'colCount', 'snapshotJson', 'recordedByUid', 'updatedAt']) &&
+        isValidId(data.weekId) &&
+        data.weekNumber is number && data.weekNumber >= 1 && data.weekNumber <= 14 &&
+        isBoundedString(data.sheetName, 1, 120) &&
+        isValidId(data.schoolYearId) &&
+        data.rowCount is number && data.rowCount >= 1 && data.rowCount <= 200 &&
+        data.colCount is number && data.colCount >= 1 && data.colCount <= 150 &&
+        isBoundedString(data.snapshotJson, 2, 900000) &&
+        isBoundedString(data.recordedByUid, 1, 128) &&
+        (!('updatedAt' in data) || isBoundedString(data.updatedAt, 0, 50));
+    }
+
     function isValidImportLog(data) {
       return data.keys().hasAll(['fileName', 'importType', 'importedCount', 'importedByUid']) &&
         data.keys().hasOnly(['fileName', 'importType', 'sheetNames', 'schoolYearId', 'weekNumbers', 'importedCount', 'skippedDuplicates', 'pendingConfirmationCount', 'errorCount', 'batchId', 'manifestJson', 'notes', 'rolledBack', 'rolledBackAt', 'importedByUid', 'importedByName', 'createdAt']) &&
@@ -494,6 +508,14 @@ service cloud.firestore {
       allow list: if true;
       allow create, update: if isAdmin() && isValidId(resultId) && isValidWeeklyResult(incoming());
       allow delete: if isAdmin() && isValidId(resultId);
+    }
+
+    // Verbatim uploaded Excel sheet snapshots for historical Weeks 1-14 (Admin-only write)
+    match /historical_sheet_snapshots/{weekId} {
+      allow get: if isValidId(weekId);
+      allow list: if true;
+      allow create, update: if isAdmin() && isValidId(weekId) && isValidHistoricalSheetSnapshot(incoming());
+      allow delete: if isAdmin() && isValidId(weekId);
     }
 
     // Emulation & discipline transparency collections (Public read for Normal mode provisional scores & Excel verification; Admin-only write)

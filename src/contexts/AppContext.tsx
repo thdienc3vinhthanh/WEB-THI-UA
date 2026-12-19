@@ -29,6 +29,7 @@ import {
   BonusRecord,
   CleaningRecord,
   CompetitionWeek,
+  HistoricalSheetSnapshot,
   ImportLog,
   LessonRecord,
   SchoolClass,
@@ -110,6 +111,7 @@ interface AppContextValue {
   feedbacks: TeacherFeedback[];
   auditLogs: AuditLog[];
   importLogs: ImportLog[];
+  historicalSheetSnapshots: HistoricalSheetSnapshot[];
 }
 
 const AppContext = createContext<AppContextValue | undefined>(undefined);
@@ -151,6 +153,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [feedbacks, setFeedbacks] = useState<TeacherFeedback[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
   const [importLogs, setImportLogs] = useState<ImportLog[]>([]);
+  const [historicalSheetSnapshots, setHistoricalSheetSnapshots] = useState<HistoricalSheetSnapshot[]>([]);
   const themesLoadedFromDbRef = useRef(false);
   const autoSyncedThemesRef = useRef(false);
   const hasSettingsInDbRef = useRef(false);
@@ -593,7 +596,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const task = (async () => {
       setLoadingHistorical(true);
       try {
-        const [vList, lList, cList, pList, bList, sList] = await Promise.all([
+        const [vList, lList, cList, pList, bList, sList, snapList] = await Promise.all([
           fetchQueryWithCacheFallback<ViolationRecord>(query(collection(db, 'violations'), limit(6000))),
           fetchQueryWithCacheFallback<LessonRecord>(query(collection(db, 'lesson_records'), limit(5000))),
           fetchQueryWithCacheFallback<CleaningRecord>(query(collection(db, 'cleaning_records'), limit(4000))),
@@ -602,12 +605,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           studentsLoadedRef.current
             ? Promise.resolve<Student[] | null>(null)
             : fetchQueryWithCacheFallback<Student>(query(collection(db, 'students'), limit(2500))),
+          fetchQueryWithCacheFallback<HistoricalSheetSnapshot>(
+            query(collection(db, 'historical_sheet_snapshots'), limit(20))
+          ).catch(() => [] as HistoricalSheetSnapshot[]),
         ]);
         setHistViolations(vList);
         setHistLessonRecords(lList);
         setHistCleaningRecords(cList);
         setHistParticipations(pList);
         setHistBonusRecords(bList);
+        setHistoricalSheetSnapshots(snapList);
         if (sList !== null) {
           setStudents(sList);
           studentsLoadedRef.current = true;
@@ -834,6 +841,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     feedbacks,
     auditLogs,
     importLogs,
+    historicalSheetSnapshots,
   };
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;

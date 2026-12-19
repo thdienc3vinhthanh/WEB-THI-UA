@@ -1,18 +1,21 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Download, Info, Search, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import ExcelJS from 'exceljs';
+import { Download, Eye, Info, Search, X } from 'lucide-react';
 import { DateInputWithDay } from '../components/DateInputWithDay';
+import { ExcelWorkbookPreview } from '../components/ExcelWorkbookPreview';
 import { HistoricalImportPanel } from '../components/HistoricalImportPanel';
 import { useApp } from '../contexts/AppContext';
 import {
-  exportActivitiesExcel,
-  exportCleaningExcel,
-  exportSemesterSummaryExcel,
-  exportViolationsExcel,
-  exportWeeklySummaryExcel,
+  buildActivitiesWorkbook,
+  buildCleaningWorkbook,
+  buildSemesterSummaryWorkbook,
+  buildViolationsWorkbook,
+  buildWeeklySummaryWorkbook,
+  downloadWorkbook,
 } from '../services/excelExport';
 import {
   buildEmptyLegacyTemplateWorkbook,
-  exportLegacyWeeklyViolationsExcel,
+  buildLegacyWeeklyViolationsWorkbook,
   weekHasExportableData,
 } from '../services/legacyExcelExport';
 import { computeClassWeeklyResult, rankWeeklyResultsByGrade } from '../services/scoring';
@@ -50,6 +53,7 @@ export function ExcelCenterPage() {
     participations,
     bonusRecords,
     weeklyResults,
+    historicalSheetSnapshots,
     ensureHistoricalLoaded,
     showToast,
   } = useApp();
@@ -83,6 +87,14 @@ export function ExcelCenterPage() {
     () => weeks[weeks.length - 1]?.weekNumber || 15
   );
   const [exporting, setExporting] = useState(false);
+  const [previewing, setPreviewing] = useState(false);
+  const [previewState, setPreviewState] = useState<{
+    workbook: ExcelJS.Workbook;
+    fileName: string;
+    metaNote?: string;
+    filterKey: string;
+  } | null>(null);
+  const previewSectionRef = useRef<HTMLDivElement | null>(null);
 
   const allowedClasses = useMemo(
     () => (isAdmin || isPublic ? classes : classes.filter((c) => assignedClassIds.includes(c.id))),
@@ -179,27 +191,83 @@ export function ExcelCenterPage() {
     weekDataPresenceMap,
   ]);
 
-  const handleRunExport = async () => {
-    setExporting(true);
-    try {
-      const scopedViolations = violations.filter(
-        (v) => !v.deleted && targetClassIdSet.has(v.classId)
-      );
-      const selectedWeek = weeks.find((w) => w.id === expWeekId) || weeks[0];
+  const currentFilterKey = useMemo(
+    () =>
+      JSON.stringify({
+        exportType,
+        scopeMode,
+        selectedGrade,
+        selectedClassIds,
+        expDate,
+        expWeekId,
+        expMonth,
+        expStudentId,
+        legacyWeekMode,
+        legacyMultiWeekIds,
+        legacyRangeFrom,
+        legacyRangeTo,
+        vLen: violations.length,
+        lLen: lessonRecords.length,
+        cLen: cleaningRecords.length,
+        bLen: bonusRecords.length,
+        pLen: participations.length,
+        rLen: weeklyResults.length,
+        hSnapLen: historicalSheetSnapshots.length,
+      }),
+    [
+      exportType,
+      scopeMode,
+      selectedGrade,
+      selectedClassIds,
+      expDate,
+      expWeekId,
+      expMonth,
+      expStudentId,
+      legacyWeekMode,
+      legacyMultiWeekIds,
+      legacyRangeFrom,
+      legacyRangeTo,
+      violations.length,
+      lessonRecords.length,
+      cleaningRecords.length,
+      bonusRecords.length,
+      participations.length,
+      weeklyResults.length,
+      historicalSheetSnapshots.length,
+    ]
+  );
 
-      if (exportType === 'daily_violations') {
-        const list = scopedViolations.filter((v) => v.date === expDate);
-        await exportViolationsExcel({
+  const isPreviewStale = Boolean(previewState && previewState.filterKey !== currentFilterKey);
+
+  const buildSelectedWorkbook = (): {
+    workbook: ExcelJS.Workbook;
+    fileName: string;
+    toastMessage?: string;
+    metaNote?: string;
+  } => {
+    const scopedViolations = violations.filter(
+      (v) => !v.deleted && targetClassIdSet.has(v.classId)
+    );
+    const selectedWeek = weeks.find((w) => w.id === expWeekId) || weeks[0];
+
+    if (exportType === 'daily_violations') {
+      const list = scopedViolations.filter((v) => v.date === expDate);
+      return {
+        workbook: buildViolationsWorkbook({
           settings,
           title: 'DANH SÁCH HỌC SINH VI PHẠM HẰNG NGÀY',
           periodLabel: `Ngày ${formatDateDDMMYYYY(expDate)}`,
           violations: list,
           weeks,
-          fileName: `Vi_pham_ngay_${expDate}.xlsx`,
-        });
-      } else if (exportType === 'weekly_violations') {
-        const list = scopedViolations.filter((v) => v.weekId === expWeekId);
-        await exportViolationsExcel({
+        }),
+        fileName: `Vi_pham_ngay_${expDate}.xlsx`,
+      };
+    }
+
+    if (exportType === 'weekly_violations') {
+      const list = scopedViolations.filter((v) => v.weekId === expWeekId);
+      return {
+        workbook: buildViolationsWorkbook({
           settings,
           title: `DANH SÁCH VI PHẠM ${selectedWeek?.name || ''}`,
           periodLabel: selectedWeek
@@ -207,63 +275,85 @@ export function ExcelCenterPage() {
             : expWeekId,
           violations: list,
           weeks,
-          fileName: `Vi_pham_${selectedWeek?.name.replace(/\s+/g, '_') || expWeekId}.xlsx`,
-        });
-      } else if (exportType === 'weekly_violations_legacy') {
-        if (resolvedLegacyWeeks.length === 0) {
-          throw new Error('Vui lòng chọn ít nhất một tuần có dữ liệu để xuất Mẫu cũ.');
-        }
-        const res = await exportLegacyWeeklyViolationsExcel({
-          settings,
-          selectedWeeks: resolvedLegacyWeeks,
-          classes,
-          students,
-          violations,
-          lessonRecords,
-          cleaningRecords,
-          bonusRecords,
-          participations,
-          weeklyResults,
-          weeklyThemes,
-          allowedClassIds: targetClassIdSet,
-          isAdmin: isAdmin || isPublic,
-          isPublic: false,
-        });
-        const skippedMsg =
-          res.skippedWeekNumbers.length > 0
-            ? ` (Bỏ qua tuần không có dữ liệu: ${res.skippedWeekNumbers.join(', ')})`
-            : '';
-        showToast(`Đã xuất ${res.exportedWeekNumbers.length} tuần: ${res.fileName}${skippedMsg}`);
-        return;
-      } else if (exportType === 'monthly_violations') {
-        const list = scopedViolations.filter((v) => v.date.startsWith(expMonth));
-        await exportViolationsExcel({
+        }),
+        fileName: `Vi_pham_${selectedWeek?.name.replace(/\s+/g, '_') || expWeekId}.xlsx`,
+      };
+    }
+
+    if (exportType === 'weekly_violations_legacy') {
+      if (resolvedLegacyWeeks.length === 0) {
+        throw new Error('Vui lòng chọn ít nhất một tuần có dữ liệu để xuất Mẫu cũ.');
+      }
+      const res = buildLegacyWeeklyViolationsWorkbook({
+        settings,
+        selectedWeeks: resolvedLegacyWeeks,
+        classes,
+        students,
+        violations,
+        lessonRecords,
+        cleaningRecords,
+        bonusRecords,
+        participations,
+        weeklyResults,
+        weeklyThemes,
+        historicalSheetSnapshots,
+        allowedClassIds: targetClassIdSet,
+        isAdmin: isAdmin || isPublic,
+        isPublic: false,
+      });
+      const skippedMsg =
+        res.skippedWeekNumbers.length > 0
+          ? `Bỏ qua tuần trống: ${res.skippedWeekNumbers.join(', ')}`
+          : undefined;
+      return {
+        workbook: res.workbook,
+        fileName: res.fileName,
+        toastMessage: `Đã xuất ${res.exportedWeekNumbers.length} tuần: ${res.fileName}${
+          skippedMsg ? ` (${skippedMsg})` : ''
+        }`,
+        metaNote: skippedMsg,
+      };
+    }
+
+    if (exportType === 'monthly_violations') {
+      const list = scopedViolations.filter((v) => v.date.startsWith(expMonth));
+      return {
+        workbook: buildViolationsWorkbook({
           settings,
           title: `DANH SÁCH VI PHẠM THÁNG ${expMonth}`,
           periodLabel: `Tháng ${expMonth.split('-').reverse().join('/')}`,
           violations: list,
           weeks,
-          fileName: `Vi_pham_thang_${expMonth}.xlsx`,
-        });
-      } else if (exportType === 'class_violations') {
-        const list = scopedViolations;
-        const clsNames = targetClasses.map((c) => c.name).join(', ');
-        await exportViolationsExcel({
+        }),
+        fileName: `Vi_pham_thang_${expMonth}.xlsx`,
+      };
+    }
+
+    if (exportType === 'class_violations') {
+      const list = scopedViolations;
+      const clsNames = targetClasses.map((c) => c.name).join(', ');
+      return {
+        workbook: buildViolationsWorkbook({
           settings,
           title: `DANH SÁCH VI PHẠM LỚP ${clsNames.slice(0, 40)}`,
           periodLabel: `Năm học ${settings.currentSchoolYearLabel || '2026 - 2027'}`,
           violations: list,
           weeks,
-          fileName: `Vi_pham_theo_lop.xlsx`,
-        });
-      } else if (exportType === 'student_violations') {
-        const stu = selectedExportStudent;
-        const list = stu
-          ? scopedViolations.filter(
-              (v) => v.studentId === stu.id || (v.classId === stu.classId && v.studentName === stu.fullName)
-            )
-          : scopedViolations;
-        await exportViolationsExcel({
+        }),
+        fileName: 'Vi_pham_theo_lop.xlsx',
+      };
+    }
+
+    if (exportType === 'student_violations') {
+      const stu = selectedExportStudent;
+      const list = stu
+        ? scopedViolations.filter(
+            (v) =>
+              v.studentId === stu.id || (v.classId === stu.classId && v.studentName === stu.fullName)
+          )
+        : scopedViolations;
+      return {
+        workbook: buildViolationsWorkbook({
           settings,
           title: stu
             ? `DANH SÁCH VI PHẠM HỌC SINH: ${stu.fullName} (${stu.className})`
@@ -271,18 +361,50 @@ export function ExcelCenterPage() {
           periodLabel: `Năm học ${settings.currentSchoolYearLabel || '2026 - 2027'}`,
           violations: list,
           weeks,
-          fileName: stu ? `Vi_pham_${stu.studentCode}.xlsx` : 'Vi_pham_hoc_sinh.xlsx',
+        }),
+        fileName: stu ? `Vi_pham_${stu.studentCode}.xlsx` : 'Vi_pham_hoc_sinh.xlsx',
+      };
+    }
+
+    if (exportType === 'weekly_summary') {
+      if (!selectedWeek) throw new Error('Chưa chọn tuần thi đua.');
+      const theme = weeklyThemes.find((t) => t.id === selectedWeek.themeId);
+      const raw = targetClasses.map((cls) => {
+        const existing = weeklyResults.find(
+          (r) => r.weekId === selectedWeek.id && r.classId === cls.id
+        );
+        return computeClassWeeklyResult({
+          cls,
+          week: selectedWeek,
+          violations,
+          lessonRecords,
+          cleaningRecords,
+          participations,
+          bonusRecords,
+          theme,
+          existingFrozenResult: existing,
         });
-      } else if (exportType === 'weekly_summary') {
-        if (!selectedWeek) throw new Error('Chưa chọn tuần thi đua.');
-        const theme = weeklyThemes.find((t) => t.id === selectedWeek.themeId);
+      });
+      const grouped = rankWeeklyResultsByGrade(raw, selectedWeek);
+      return {
+        workbook: buildWeeklySummaryWorkbook({
+          settings,
+          week: selectedWeek,
+          groupedResults: grouped,
+        }),
+        fileName: `Tong_ket_thi_dua_${selectedWeek.name.replace(/\s+/g, '_')}.xlsx`,
+      };
+    }
+
+    if (exportType === 'semester_summary' || exportType === 'school_comprehensive') {
+      const visibleResults = sortedWeeksAsc.flatMap((w) => {
+        if (!weekDataPresenceMap.get(w.id)) return [];
+        const theme = weeklyThemes.find((t) => t.id === w.themeId);
         const raw = targetClasses.map((cls) => {
-          const existing = weeklyResults.find(
-            (r) => r.weekId === selectedWeek.id && r.classId === cls.id
-          );
+          const existing = weeklyResults.find((r) => r.weekId === w.id && r.classId === cls.id);
           return computeClassWeeklyResult({
             cls,
-            week: selectedWeek,
+            week: w,
             violations,
             lessonRecords,
             cleaningRecords,
@@ -292,35 +414,11 @@ export function ExcelCenterPage() {
             existingFrozenResult: existing,
           });
         });
-        const grouped = rankWeeklyResultsByGrade(raw, selectedWeek);
-        await exportWeeklySummaryExcel({
-          settings,
-          week: selectedWeek,
-          groupedResults: grouped,
-          fileName: `Tong_ket_thi_dua_${selectedWeek.name.replace(/\s+/g, '_')}.xlsx`,
-        });
-      } else if (exportType === 'semester_summary' || exportType === 'school_comprehensive') {
-        const visibleResults = sortedWeeksAsc.flatMap((w) => {
-          if (!weekDataPresenceMap.get(w.id)) return [];
-          const theme = weeklyThemes.find((t) => t.id === w.themeId);
-          const raw = targetClasses.map((cls) => {
-            const existing = weeklyResults.find((r) => r.weekId === w.id && r.classId === cls.id);
-            return computeClassWeeklyResult({
-              cls,
-              week: w,
-              violations,
-              lessonRecords,
-              cleaningRecords,
-              participations,
-              bonusRecords,
-              theme,
-              existingFrozenResult: existing,
-            });
-          });
-          const ranked = rankWeeklyResultsByGrade(raw, w);
-          return [...ranked['10'], ...ranked['11'], ...ranked['12']];
-        });
-        await exportSemesterSummaryExcel({
+        const ranked = rankWeeklyResultsByGrade(raw, w);
+        return [...ranked['10'], ...ranked['11'], ...ranked['12']];
+      });
+      return {
+        workbook: buildSemesterSummaryWorkbook({
           settings,
           title:
             exportType === 'semester_summary'
@@ -330,36 +428,69 @@ export function ExcelCenterPage() {
           classes: targetClasses,
           weeks,
           results: visibleResults,
-          fileName:
-            exportType === 'semester_summary'
-              ? 'Tong_hop_thi_dua_hoc_ky.xlsx'
-              : 'Bao_cao_tong_hop_toan_truong.xlsx',
-        });
-      } else if (exportType === 'cleaning_summary') {
-        const list = cleaningRecords.filter(
-          (c) => !c.deleted && targetClassIdSet.has(c.classId)
-        );
-        await exportCleaningExcel({
+        }),
+        fileName:
+          exportType === 'semester_summary'
+            ? 'Tong_hop_thi_dua_hoc_ky.xlsx'
+            : 'Bao_cao_tong_hop_toan_truong.xlsx',
+      };
+    }
+
+    if (exportType === 'cleaning_summary') {
+      const list = cleaningRecords.filter(
+        (c) => !c.deleted && targetClassIdSet.has(c.classId)
+      );
+      return {
+        workbook: buildCleaningWorkbook({
           settings,
           periodLabel: `Năm học ${settings.currentSchoolYearLabel || '2026 - 2027'}`,
           records: list,
           weeks,
-          fileName: 'Thong_ke_ve_sinh_bon_hoa.xlsx',
-        });
-      } else if (exportType === 'activities_summary') {
-        const list = participations.filter(
-          (p) => !p.deleted && targetClassIdSet.has(p.classId)
-        );
-        await exportActivitiesExcel({
-          settings,
-          periodLabel: `Năm học ${settings.currentSchoolYearLabel || '2026 - 2027'}`,
-          activities: activities.filter((a) => !a.deleted),
-          participations: list,
-          fileName: 'Thong_ke_phong_trao_hoi_thi.xlsx',
-        });
-      }
+        }),
+        fileName: 'Thong_ke_ve_sinh_bon_hoa.xlsx',
+      };
+    }
 
-      showToast('Đã xuất file Excel (.xlsx) thành công!');
+    const list = participations.filter(
+      (p) => !p.deleted && targetClassIdSet.has(p.classId)
+    );
+    return {
+      workbook: buildActivitiesWorkbook({
+        settings,
+        periodLabel: `Năm học ${settings.currentSchoolYearLabel || '2026 - 2027'}`,
+        activities: activities.filter((a) => !a.deleted),
+        participations: list,
+      }),
+      fileName: 'Thong_ke_phong_trao_hoi_thi.xlsx',
+    };
+  };
+
+  const handlePreviewFile = () => {
+    setPreviewing(true);
+    try {
+      const built = buildSelectedWorkbook();
+      setPreviewState({
+        workbook: built.workbook,
+        fileName: built.fileName,
+        metaNote: built.metaNote,
+        filterKey: currentFilterKey,
+      });
+      setTimeout(() => {
+        previewSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 60);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Không thể tạo bản xem trước.', 'error');
+    } finally {
+      setPreviewing(false);
+    }
+  };
+
+  const handleRunExport = async () => {
+    setExporting(true);
+    try {
+      const built = buildSelectedWorkbook();
+      await downloadWorkbook(built.workbook, built.fileName);
+      showToast(built.toastMessage || 'Đã xuất file Excel (.xlsx) thành công!');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Không thể xuất file Excel.', 'error');
     } finally {
@@ -830,20 +961,46 @@ export function ExcelCenterPage() {
             )}
           </div>
 
-          <div className="pt-2 flex items-center justify-between border-t border-slate-200">
+          <div className="pt-2 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-t border-slate-200">
             <div className="text-xs text-slate-500">
               Định dạng: .xlsx thực tế · Font Times New Roman · Kẻ khung & căn chỉnh khổ A4.
             </div>
-            <button
-              type="button"
-              disabled={exporting}
-              onClick={handleRunExport}
-              className="inline-flex items-center gap-2 px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-sm font-bold rounded-lg"
-            >
-              <Download className="w-4 h-4" />
-              {exporting ? 'Đang tạo file Excel...' : 'Tải file Excel (.xlsx)'}
-            </button>
+            <div className="flex flex-wrap items-center justify-end gap-2.5">
+              <button
+                type="button"
+                disabled={previewing || exporting}
+                onClick={handlePreviewFile}
+                className="inline-flex items-center gap-2 px-4 py-2.5 bg-blue-700 hover:bg-blue-800 disabled:opacity-50 text-white text-sm font-bold rounded-lg transition-colors"
+              >
+                <Eye className="w-4 h-4" />
+                {previewing ? 'Đang tạo xem trước...' : 'Xem trước file'}
+              </button>
+              <button
+                type="button"
+                disabled={exporting || previewing}
+                onClick={handleRunExport}
+                className="inline-flex items-center gap-2 px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-sm font-bold rounded-lg transition-colors"
+              >
+                <Download className="w-4 h-4" />
+                {exporting ? 'Đang tạo file Excel...' : 'Tải file Excel (.xlsx)'}
+              </button>
+            </div>
           </div>
+
+          {previewState && (
+            <div ref={previewSectionRef} className="pt-2">
+              <ExcelWorkbookPreview
+                workbook={previewState.workbook}
+                fileName={previewState.fileName}
+                metaNote={previewState.metaNote}
+                isStale={isPreviewStale}
+                downloading={exporting}
+                onRefreshPreview={handlePreviewFile}
+                onDownload={handleRunExport}
+                onClose={() => setPreviewState(null)}
+              />
+            </div>
+          )}
         </div>
       ) : (
         <HistoricalImportPanel />

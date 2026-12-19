@@ -138,16 +138,14 @@ export function computeClassWeeklyResult(input: ClassWeeklyScoreInput): WeeklyRe
     .reduce((acc, c) => acc + c.points, 0);
   const volunteerScore = volunteerBonusScore + volunteerCleaningScore;
 
-  // 5. Movements / Activities (Week 15 has no movement activities)
-  const isWeek15 = week.id === 'week_15' || week.weekNumber === 15;
-  const classParticipations = isWeek15
-    ? []
-    : participations.filter(
-        (p) => !p.deleted && p.weekId === week.id && p.classId === cls.id
-      );
+  // 5. Movements / Activities ("4. Phong trào và hội thi") — enabled from Week 15 onward
+  const classParticipations = participations.filter(
+    (p) => !p.deleted && p.weekId === week.id && p.classId === cls.id
+  );
   const movementScore = classParticipations.reduce((acc, p) => acc + (p.points || 0), 0);
 
   // 6. Weekly theme score
+  const useLiveThemeRules = week.weekNumber >= 15 && !week.isHistorical;
   let themeScore = 0;
   const manualThemeBonuses = classBonuses.filter((b) => b.category === 'theme');
   if (manualThemeBonuses.length > 0) {
@@ -157,7 +155,8 @@ export function computeClassWeeklyResult(input: ClassWeeklyScoreInput): WeeklyRe
       theme,
       classViolations,
       classLessons,
-      classCleaning
+      classCleaning,
+      useLiveThemeRules
     );
   }
 
@@ -213,9 +212,12 @@ function evaluateAutoThemeScore(
   theme: WeeklyTheme,
   violations: ViolationRecord[],
   lessons: LessonRecord[],
-  cleaning: CleaningRecord[]
+  cleaning: CleaningRecord[],
+  useLiveThemeRules: boolean
 ): number {
   const code = theme.ruleCode || '';
+  const bonus = theme.bonusPoints ?? 20;
+
   if (code === 'max_excused_3') {
     const excusedCount = violations
       .filter(
@@ -224,7 +226,7 @@ function evaluateAutoThemeScore(
           v.violationTypeId === 'vt_vang_p' ||
           v.violationTypeName.toLowerCase().includes('vắng có phép')
       )
-      .reduce((acc, v) => acc + v.count, 0);
+      .reduce((acc, v) => acc + (v.count || 0), 0);
     const unexcusedCount = violations
       .filter(
         (v) =>
@@ -232,19 +234,42 @@ function evaluateAutoThemeScore(
           v.violationTypeId === 'vt_vang_k' ||
           v.violationTypeName.toLowerCase().includes('không phép')
       )
-      .reduce((acc, v) => acc + v.count, 0);
+      .reduce((acc, v) => acc + (v.count || 0), 0);
     const maxAllowed = theme.maxExcusedAbsences ?? 3;
-    return excusedCount <= maxAllowed && unexcusedCount === 0 ? theme.bonusPoints : 0;
+    return excusedCount <= maxAllowed && unexcusedCount === 0 ? bonus : 0;
   }
 
   if (code === 'good_cleaning') {
+    if (useLiveThemeRules) {
+      // Week 15+: based ONLY on "1. Vệ sinh lớp học hằng ngày" (classroom) & "2. Vệ sinh cuối tuần" (weekend_cleaning).
+      // Only "not_ensured" disqualifies; "ensured" or "not_checked" earns +20.
+      const relevant = cleaning.filter(
+        (c) => c.category === 'classroom' || c.category === 'weekend_cleaning'
+      );
+      const hasFail = relevant.some((c) => c.status === 'not_ensured');
+      return hasFail ? 0 : bonus;
+    }
     const checked = cleaning.filter((c) => c.status !== 'not_checked');
-    if (checked.length === 0) return 0; // Never treat unchecked as ensured!
+    if (checked.length === 0) return 0; // Historical weeks preserve prior rule
     const hasFail = checked.some((c) => c.status === 'not_ensured');
-    return hasFail ? 0 : theme.bonusPoints;
+    return hasFail ? 0 : bonus;
   }
 
   if (code === 'uniform_and_punctuality') {
+    if (useLiveThemeRules) {
+      // Week 15+: based ONLY on "Đi học trễ" and "Không đúng đồng phục".
+      const hasViol = violations.some((v) => {
+        const name = (v.violationTypeName || '').toLowerCase();
+        return (
+          v.violationTypeId === 'vt_dong_phuc' ||
+          v.violationTypeId === 'vt_di_tre' ||
+          name.includes('không đúng đồng phục') ||
+          name.includes('đi học trễ') ||
+          name.includes('đi trễ')
+        );
+      });
+      return hasViol ? 0 : bonus;
+    }
     const hasViol = violations.some(
       (v) =>
         v.violationTypeId === 'vt_dong_phuc' ||
@@ -257,19 +282,19 @@ function evaluateAutoThemeScore(
         v.violationTypeName.toLowerCase().includes('trễ') ||
         v.violationTypeName.toLowerCase().includes('giờ giấc')
     );
-    return hasViol ? 0 : theme.bonusPoints;
+    return hasViol ? 0 : bonus;
   }
 
   if (code === 'lesson_book_tiered') {
     if (lessons.length === 0) return 0;
-    const totalB = lessons.reduce((acc, l) => acc + l.countB, 0);
-    const totalCD = lessons.reduce((acc, l) => acc + l.countC + l.countD, 0);
-    const totalA = lessons.reduce((acc, l) => acc + l.countA, 0);
+    const totalB = lessons.reduce((acc, l) => acc + (l.countB || 0), 0);
+    const totalCD = lessons.reduce((acc, l) => acc + (l.countC || 0) + (l.countD || 0), 0);
+    const totalA = lessons.reduce((acc, l) => acc + (l.countA || 0), 0);
     if (totalA === 0 && totalB === 0 && totalCD === 0) return 0;
     if (totalCD > 0) return 0;
-    if (totalB === 0) return theme.bonusPoints; // 100% tiết A: +20
-    if (totalB === 1) return Math.max(0, theme.bonusPoints - 5); // 1 tiết B: +15
-    if (totalB === 2) return Math.max(0, theme.bonusPoints - 10); // 2 tiết B: +10
+    if (totalB === 0) return bonus; // 100% tiết A: +20
+    if (totalB === 1) return Math.max(0, bonus - 5); // 1 tiết B: +15
+    if (totalB === 2) return Math.max(0, bonus - 10); // 2 tiết B: +10
     return 0;
   }
 

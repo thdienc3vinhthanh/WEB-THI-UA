@@ -241,11 +241,6 @@ export function ActivitiesPage() {
                     <h3 className="text-sm font-bold text-slate-900">{selectedActivity.name}</h3>
                     <div className="text-xs text-slate-600 mt-0.5">
                       Điều kiện thưởng: ≥{selectedActivity.minParticipationRate}% HS tham gia (+{selectedActivity.rewardPoints}đ)
-                      {selectedActivity.weekId === 'week_15' && (
-                        <span className="ml-2 text-amber-700 font-medium">
-                          (Tuần 15 không tính điểm phong trào vào thi đua tuần)
-                        </span>
-                      )}
                     </div>
                   </div>
                   <div className="flex items-center gap-4 text-xs font-semibold">

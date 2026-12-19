@@ -91,7 +91,7 @@ function styleDataRow(row: ExcelJS.Row, numericCols: number[] = [], centerCols: 
   });
 }
 
-async function downloadWorkbook(workbook: ExcelJS.Workbook, fileName: string) {
+export async function downloadWorkbook(workbook: ExcelJS.Workbook, fileName: string) {
   const buffer = await workbook.xlsx.writeBuffer();
   const blob = new Blob([buffer], {
     type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -109,15 +109,14 @@ async function downloadWorkbook(workbook: ExcelJS.Workbook, fileName: string) {
 /**
  * 1-5: Export violation list (daily, weekly, monthly, per class, or per student)
  */
-export async function exportViolationsExcel(params: {
+export function buildViolationsWorkbook(params: {
   settings: SettingPublic;
   title: string;
   periodLabel: string;
   violations: ViolationRecord[];
   weeks: CompetitionWeek[];
-  fileName: string;
-}) {
-  const { settings, title, periodLabel, violations, weeks, fileName } = params;
+}): ExcelJS.Workbook {
+  const { settings, title, periodLabel, violations, weeks } = params;
   const wb = new ExcelJS.Workbook();
   const sheet = wb.addWorksheet('Vi phạm');
 
@@ -241,31 +240,39 @@ export async function exportViolationsExcel(params: {
     { width: 24 },
   ];
 
-  await downloadWorkbook(wb, fileName);
+  return wb;
+}
+
+export async function exportViolationsExcel(params: {
+  settings: SettingPublic;
+  title: string;
+  periodLabel: string;
+  violations: ViolationRecord[];
+  weeks: CompetitionWeek[];
+  fileName: string;
+}) {
+  const wb = buildViolationsWorkbook(params);
+  await downloadWorkbook(wb, params.fileName);
 }
 
 /**
  * 6: Export Weekly Summary Table (Bảng tổng kết thi đua tuần cho buổi chào cờ)
  */
-export async function exportWeeklySummaryExcel(params: {
+export function buildWeeklySummaryWorkbook(params: {
   settings: SettingPublic;
   week: CompetitionWeek;
   groupedResults: Record<GradeLevel, WeeklyResult[]>;
-  fileName: string;
-}) {
-  const { settings, week, groupedResults, fileName } = params;
+}): ExcelJS.Workbook {
+  const { settings, week, groupedResults } = params;
   const wb = new ExcelJS.Workbook();
   const sheet = wb.addWorksheet(week.name.slice(0, 30));
 
   const days = week.activeDays || [];
   const dayHeaders = days.map((d) => `${getShortDayLabelVN(d)}\n(${formatDateDDMMYYYY(d).slice(0, 5)})`);
 
-  const isWeek15 = week.id === 'week_15' || week.weekNumber === 15;
-  const hasMovementCol =
-    !isWeek15 &&
-    (['10', '11', '12'] as GradeLevel[]).some((g) =>
-      (groupedResults[g] || []).some((r) => (r.movementScore ?? 0) !== 0)
-    );
+  const hasMovementCol = (['10', '11', '12'] as GradeLevel[]).some((g) =>
+    (groupedResults[g] || []).some((r) => (r.movementScore ?? 0) !== 0)
+  );
 
   const headers = [
     'STT',
@@ -368,22 +375,31 @@ export async function exportWeeklySummaryExcel(params: {
     return { width: 10 };
   });
 
-  await downloadWorkbook(wb, fileName);
+  return wb;
+}
+
+export async function exportWeeklySummaryExcel(params: {
+  settings: SettingPublic;
+  week: CompetitionWeek;
+  groupedResults: Record<GradeLevel, WeeklyResult[]>;
+  fileName: string;
+}) {
+  const wb = buildWeeklySummaryWorkbook(params);
+  await downloadWorkbook(wb, params.fileName);
 }
 
 /**
  * 7 & 10: Export Semester / Whole-school multi-week emulation summary
  */
-export async function exportSemesterSummaryExcel(params: {
+export function buildSemesterSummaryWorkbook(params: {
   settings: SettingPublic;
   title: string;
   periodLabel: string;
   classes: SchoolClass[];
   weeks: CompetitionWeek[];
   results: WeeklyResult[];
-  fileName: string;
-}) {
-  const { settings, title, periodLabel, classes, weeks, results, fileName } = params;
+}): ExcelJS.Workbook {
+  const { settings, title, periodLabel, classes, weeks, results } = params;
   const wb = new ExcelJS.Workbook();
   const sheet = wb.addWorksheet('Tổng hợp thi đua');
 
@@ -437,27 +453,39 @@ export async function exportSemesterSummaryExcel(params: {
     return { width: 11 };
   });
 
-  await downloadWorkbook(wb, fileName);
+  return wb;
+}
+
+export async function exportSemesterSummaryExcel(params: {
+  settings: SettingPublic;
+  title: string;
+  periodLabel: string;
+  classes: SchoolClass[];
+  weeks: CompetitionWeek[];
+  results: WeeklyResult[];
+  fileName: string;
+}) {
+  const wb = buildSemesterSummaryWorkbook(params);
+  await downloadWorkbook(wb, params.fileName);
 }
 
 /**
  * 8: Export Cleaning & Flowerbed summary
  */
-export async function exportCleaningExcel(params: {
+export function buildCleaningWorkbook(params: {
   settings: SettingPublic;
   periodLabel: string;
   records: CleaningRecord[];
   weeks: CompetitionWeek[];
-  fileName: string;
-}) {
-  const { settings, periodLabel, records, weeks, fileName } = params;
+}): ExcelJS.Workbook {
+  const { settings, periodLabel, records, weeks } = params;
   const wb = new ExcelJS.Workbook();
   const sheet = wb.addWorksheet('Vệ sinh - Bồn hoa');
 
   const categoryLabels: Record<string, string> = {
     classroom: 'Vệ sinh lớp học hằng ngày',
     weekend_cleaning: 'Vệ sinh cuối tuần',
-    flowerbed: 'Làm cỏ và chăm sóc bồn hoa',
+    flowerbed: 'Làm cỏ, vệ sinh bồn hoa',
     volunteer_labor: 'Lao động Tình nguyện',
     hallway: 'Vệ sinh hành lang',
     assigned_area: 'Khu vực phân công',
@@ -504,20 +532,30 @@ export async function exportCleaningExcel(params: {
     { width: 26 },
   ];
 
-  await downloadWorkbook(wb, fileName);
+  return wb;
+}
+
+export async function exportCleaningExcel(params: {
+  settings: SettingPublic;
+  periodLabel: string;
+  records: CleaningRecord[];
+  weeks: CompetitionWeek[];
+  fileName: string;
+}) {
+  const wb = buildCleaningWorkbook(params);
+  await downloadWorkbook(wb, params.fileName);
 }
 
 /**
  * 9: Export Activities & Movements summary
  */
-export async function exportActivitiesExcel(params: {
+export function buildActivitiesWorkbook(params: {
   settings: SettingPublic;
   periodLabel: string;
   activities: Activity[];
   participations: ActivityParticipation[];
-  fileName: string;
-}) {
-  const { settings, periodLabel, activities, participations, fileName } = params;
+}): ExcelJS.Workbook {
+  const { settings, periodLabel, activities, participations } = params;
   const wb = new ExcelJS.Workbook();
   const sheet = wb.addWorksheet('Phong trào hội thi');
 
@@ -574,7 +612,18 @@ export async function exportActivitiesExcel(params: {
     { width: 22 },
   ];
 
-  await downloadWorkbook(wb, fileName);
+  return wb;
+}
+
+export async function exportActivitiesExcel(params: {
+  settings: SettingPublic;
+  periodLabel: string;
+  activities: Activity[];
+  participations: ActivityParticipation[];
+  fileName: string;
+}) {
+  const wb = buildActivitiesWorkbook(params);
+  await downloadWorkbook(wb, params.fileName);
 }
 
 /**

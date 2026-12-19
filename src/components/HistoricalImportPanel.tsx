@@ -34,6 +34,10 @@ import {
   rollbackHistoricalImportBatch,
   upsertDocument,
 } from '../services/firestoreService';
+import {
+  countSnapshotFormulas,
+  extractHistoricalSheetSnapshots,
+} from '../services/historicalSheetSnapshot';
 import { ImportLog, ViolationRecord } from '../types';
 import { formatDateDDMMYYYY, formatDateTimeVN, getTodayISO_VN } from '../utils/vietnamese';
 
@@ -56,6 +60,7 @@ export function HistoricalImportPanel() {
     bonusRecords,
     weeklyResults,
     importLogs,
+    historicalSheetSnapshots,
     ensureHistoricalLoaded,
     refreshAllData,
     showToast,
@@ -404,6 +409,54 @@ export function HistoricalImportPanel() {
         const built = buildWriteOperations();
         ops = built.ops;
         skippedCount = built.skippedCount;
+
+        // Also capture exact verbatim ExcelJS sheet snapshots (including all regular & shared formulas) for Weeks 1-14
+        if (rawBuffer) {
+          const existingSnapById = new Map(historicalSheetSnapshots.map((s) => [s.id, s]));
+          const keepExisting = conflictMode === 'keep_existing';
+          const targetSnapSheets = effectivePreview.sheets
+            .filter(
+              (s) =>
+                s.type === 'week' &&
+                selectedSheets[s.sheetName] &&
+                s.weekNumber !== undefined &&
+                s.weekNumber >= 1 &&
+                s.weekNumber <= 14
+            )
+            .map((s) => ({
+              weekId: `week_${s.weekNumber!}`,
+              weekNumber: s.weekNumber!,
+              sheetName: s.sheetName,
+            }));
+
+          if (targetSnapSheets.length > 0) {
+            try {
+              const snapshots = await extractHistoricalSheetSnapshots(
+                rawBuffer,
+                targetSnapSheets,
+                selectedSchoolYearId,
+                firebaseUser.uid
+              );
+              for (const snap of snapshots) {
+                const existingSnap = existingSnapById.get(snap.id);
+                const hasMoreFormulas =
+                  existingSnap !== undefined &&
+                  countSnapshotFormulas(snap.snapshotJson) >
+                    countSnapshotFormulas(existingSnap.snapshotJson);
+                if (!keepExisting || !existingSnap || hasMoreFormulas) {
+                  ops.push({
+                    collectionName: 'historical_sheet_snapshots',
+                    id: snap.id,
+                    data: snap as unknown as Record<string, unknown>,
+                  });
+                }
+              }
+            } catch (snapErr) {
+              console.warn('Không thể trích xuất bản chụp Excel gốc (Tuần 1-14):', snapErr);
+            }
+          }
+        }
+
         resumeOpsRef.current = ops;
         completedChunksRef.current = new Set();
       }

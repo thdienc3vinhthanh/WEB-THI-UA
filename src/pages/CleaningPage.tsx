@@ -21,7 +21,7 @@ const INSPECTOR_OPTIONS = ['Đỗ Công Hoàn', 'Trương Hữu Điền', 'Trầ
 const CATEGORIES: Array<{ id: CleaningCategory; label: string }> = [
   { id: 'classroom', label: '1. Vệ sinh lớp học hằng ngày' },
   { id: 'weekend_cleaning', label: '2. Vệ sinh cuối tuần' },
-  { id: 'flowerbed', label: '3. Làm cỏ và chăm sóc bồn hoa' },
+  { id: 'flowerbed', label: '3. Làm cỏ, vệ sinh bồn hoa' },
   { id: 'volunteer_labor', label: '4. Lao động Tình nguyện' },
 ];
 
