@@ -173,10 +173,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     () => mergeDocsById(histCleaningRecords, liveCleaningRecords),
     [histCleaningRecords, liveCleaningRecords]
   );
-  const participations = useMemo(
-    () => mergeDocsById(histParticipations, liveParticipations),
-    [histParticipations, liveParticipations]
+  const activeActivityIds = useMemo(
+    () => new Set(activities.filter((a) => !a.deleted).map((a) => a.id)),
+    [activities]
   );
+  const participations = useMemo(() => {
+    const merged = mergeDocsById(histParticipations, liveParticipations);
+    if (loadingData) return merged.filter((p) => !p.deleted);
+    return merged.filter((p) => !p.deleted && activeActivityIds.has(p.activityId));
+  }, [histParticipations, liveParticipations, activeActivityIds, loadingData]);
   const bonusRecords = useMemo(
     () => mergeDocsById(histBonusRecords, liveBonusRecords),
     [histBonusRecords, liveBonusRecords]

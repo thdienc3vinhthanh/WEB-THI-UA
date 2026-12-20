@@ -16,7 +16,9 @@ import {
 } from '../types';
 import {
   buildCompetitionWeekDays,
+  buildDuplicateStudentNameKeys,
   formatDateDDMMYYYY,
+  formatStudentNameWithDobIfDuplicate,
   getDayOfWeekNumber,
   removeVietnameseTones,
 } from '../utils/vietnamese';
@@ -100,12 +102,11 @@ function safeLineHeight(texts: Array<string | null | undefined>, colWidths: numb
 
 function resolveStudentFullName(
   v: ViolationRecord,
-  classStudentMap: Map<string, Student>
+  classStudentMap: Map<string, Student>,
+  duplicateNameKeys: Set<string>
 ): string {
-  if (v.studentId && classStudentMap.has(v.studentId)) {
-    return classStudentMap.get(v.studentId)!.fullName;
-  }
-  return (v.studentName || '').trim();
+  const student = v.studentId ? classStudentMap.get(v.studentId) : undefined;
+  return formatStudentNameWithDobIfDuplicate(student, v.studentName || '', duplicateNameKeys);
 }
 
 function extractCleanUserNote(v: ViolationRecord): string {
@@ -294,12 +295,14 @@ function aggregateClassDayData(params: {
   const kViols = dayViols.filter(isAbsenceK);
   const otherViols = dayViols.filter((v) => !isAbsenceP(v) && !isAbsenceK(v));
 
+  const duplicateNameKeys = buildDuplicateStudentNameKeys(classStudentMap.values());
+
   const formatStudentListSemicolon = (list: ViolationRecord[]): string => {
     if (!allowPersonalDetails || list.length === 0) return '';
     // Merge counts if the same resolved student appears multiple times in the same error
     const grouped = new Map<string, { name: string; count: number; extraNotes: string[] }>();
     for (const v of list) {
-      const name = resolveStudentFullName(v, classStudentMap);
+      const name = resolveStudentFullName(v, classStudentMap, duplicateNameKeys);
       if (!name) continue;
       const key = v.studentId && classStudentMap.has(v.studentId) ? v.studentId : `raw:${name}`;
       const existing = grouped.get(key) || { name, count: 0, extraNotes: [] };
@@ -2044,10 +2047,11 @@ function buildWeek1To2LegacySheet(params: {
     sheet.getCell(r, 3).value = isAllowed ? classSize : null;
     applyCellStyle(sheet.getCell(r, 3), { align: 'center', numFmt: '0', fill: lessonFill12 });
 
+    const duplicateNameKeys12 = buildDuplicateStudentNameKeys(classStudentMap.values());
     const fmtList = (list: ViolationRecord[]) => {
       const grouped = new Map<string, { name: string; count: number }>();
       for (const v of list) {
-        const name = resolveStudentFullName(v, classStudentMap);
+        const name = resolveStudentFullName(v, classStudentMap, duplicateNameKeys12);
         if (!name) continue;
         const key = v.studentId && classStudentMap.has(v.studentId) ? v.studentId : `raw:${name}`;
         const existing = grouped.get(key) || { name, count: 0 };

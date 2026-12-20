@@ -101,6 +101,7 @@ export function StudentLookupPage() {
       periodLabel: period,
       violations: studentViolations,
       weeks,
+      students,
       fileName: `Vi_pham_${selectedStudent.studentCode}_${selectedStudent.className}.xlsx`,
     });
   };

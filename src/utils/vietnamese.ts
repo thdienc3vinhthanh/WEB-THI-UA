@@ -190,3 +190,66 @@ export function assignExcelRanks<T extends { totalScore: number }>(
     return { ...item, rank: currentRank };
   });
 }
+
+export function normalizeStudentNameKey(name?: string | null): string {
+  if (!name) return '';
+  return name.normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+/**
+ * Formats a student dateOfBirth into DD/MM/YYYY without JS Date MM/DD swap issues.
+ */
+export function formatStudentDob(dob?: string | null): string {
+  if (!dob) return '';
+  const trimmed = String(dob).trim();
+  if (!trimmed) return '';
+  const isoMatch = trimmed.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (isoMatch) {
+    return `${isoMatch[3].padStart(2, '0')}/${isoMatch[2].padStart(2, '0')}/${isoMatch[1]}`;
+  }
+  const dmyMatch = trimmed.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
+  if (dmyMatch) {
+    return `${dmyMatch[1].padStart(2, '0')}/${dmyMatch[2].padStart(2, '0')}/${dmyMatch[3]}`;
+  }
+  return formatDateDDMMYYYY(trimmed);
+}
+
+/**
+ * Returns normalized fullName keys that appear more than once among distinct students.
+ */
+export function buildDuplicateStudentNameKeys(
+  students: Iterable<{ id: string; fullName: string; deleted?: boolean }>
+): Set<string> {
+  const seenIdsByName = new Map<string, Set<string>>();
+  for (const s of students) {
+    if (s.deleted) continue;
+    const key = normalizeStudentNameKey(s.fullName);
+    if (!key) continue;
+    const ids = seenIdsByName.get(key) || new Set<string>();
+    ids.add(s.id);
+    seenIdsByName.set(key, ids);
+  }
+  const dups = new Set<string>();
+  for (const [key, ids] of seenIdsByName.entries()) {
+    if (ids.size > 1) dups.add(key);
+  }
+  return dups;
+}
+
+/**
+ * Formats a student's display name, appending "(DD/MM/YYYY)" if the name is duplicated in the class.
+ */
+export function formatStudentNameWithDobIfDuplicate(
+  student: { fullName: string; dateOfBirth?: string } | undefined,
+  fallbackName: string,
+  duplicateNameKeys: Set<string>
+): string {
+  const baseName = (student?.fullName || fallbackName || '').trim();
+  if (!baseName) return '';
+  if (!student?.dateOfBirth) return baseName;
+  const key = normalizeStudentNameKey(baseName);
+  if (!duplicateNameKeys.has(key)) return baseName;
+  const dob = formatStudentDob(student.dateOfBirth);
+  return dob ? `${baseName} (${dob})` : baseName;
+}
+

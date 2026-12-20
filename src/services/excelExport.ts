@@ -11,7 +11,12 @@ import {
   ViolationRecord,
   WeeklyResult,
 } from '../types';
-import { formatDateDDMMYYYY, getShortDayLabelVN } from '../utils/vietnamese';
+import {
+  buildDuplicateStudentNameKeys,
+  formatDateDDMMYYYY,
+  formatStudentNameWithDobIfDuplicate,
+  getShortDayLabelVN,
+} from '../utils/vietnamese';
 
 const FONT_NAME = 'Times New Roman';
 
@@ -115,8 +120,9 @@ export function buildViolationsWorkbook(params: {
   periodLabel: string;
   violations: ViolationRecord[];
   weeks: CompetitionWeek[];
+  students?: Student[];
 }): ExcelJS.Workbook {
-  const { settings, title, periodLabel, violations, weeks } = params;
+  const { settings, title, periodLabel, violations, weeks, students = [] } = params;
   const wb = new ExcelJS.Workbook();
   const sheet = wb.addWorksheet('Vi phạm');
 
@@ -143,12 +149,28 @@ export function buildViolationsWorkbook(params: {
     (a, b) => a.date.localeCompare(b.date) || a.className.localeCompare(b.className)
   );
 
+  const studentById = new Map<string, Student>();
+  const studentsByClassId = new Map<string, Student[]>();
+  for (const s of students) {
+    if (s.deleted) continue;
+    studentById.set(s.id, s);
+    const list = studentsByClassId.get(s.classId) || [];
+    list.push(s);
+    studentsByClassId.set(s.classId, list);
+  }
+  const dupKeysByClassId = new Map<string, Set<string>>();
+  for (const [cid, list] of studentsByClassId.entries()) {
+    dupKeysByClassId.set(cid, buildDuplicateStudentNameKeys(list));
+  }
+
   // Merge same-date + same-class + same-student + same-violation across morning/afternoon sessions
   interface ExportRowGroup {
     date: string;
     sessions: Set<string>;
     weekId: string;
+    classId: string;
     className: string;
+    studentId?: string;
     studentCode: string;
     studentName: string;
     violationTypeName: string;
@@ -173,7 +195,9 @@ export function buildViolationsWorkbook(params: {
         date: v.date,
         sessions: new Set([sessLabel]),
         weekId: v.weekId,
+        classId: v.classId,
         className: v.className,
+        studentId: v.studentId,
         studentCode: v.studentCode || '',
         studentName: v.studentName,
         violationTypeName: v.violationTypeName,
@@ -193,7 +217,10 @@ export function buildViolationsWorkbook(params: {
     totalCount += g.count;
     totalPoints += g.totalPoints;
     const sessionOrder = ['Sáng', 'Chiều'].filter((s) => g.sessions.has(s));
-    const displayName = g.count > 1 ? `${g.studentName}-${g.count}` : g.studentName;
+    const stu = g.studentId ? studentById.get(g.studentId) : undefined;
+    const dupKeys = dupKeysByClassId.get(g.classId) || new Set<string>();
+    const formattedName = formatStudentNameWithDobIfDuplicate(stu, g.studentName, dupKeys);
+    const displayName = g.count > 1 ? `${formattedName}-${g.count}` : formattedName;
     const row = sheet.getRow(6 + idx);
     row.values = [
       idx + 1,
@@ -249,6 +276,7 @@ export async function exportViolationsExcel(params: {
   periodLabel: string;
   violations: ViolationRecord[];
   weeks: CompetitionWeek[];
+  students?: Student[];
   fileName: string;
 }) {
   const wb = buildViolationsWorkbook(params);

@@ -129,15 +129,41 @@ export function ActivitiesPage() {
     }
   };
 
+  const handleDeleteParticipation = async (existing: ActivityParticipation) => {
+    if (!isAdmin) return;
+    try {
+      await softDeleteDocument(
+        'activity_participation',
+        existing.id,
+        `Xóa điểm phong trào lớp ${existing.className}`,
+        existing as unknown as Record<string, unknown>
+      );
+      showToast(`Đã xóa dữ liệu phong trào của lớp ${existing.className}.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Lỗi xóa dữ liệu phong trào.', 'error');
+    }
+  };
+
   const handleDeleteActivity = async () => {
     if (!deleteTarget) return;
     try {
+      const childParts = participations.filter(
+        (p) => !p.deleted && p.activityId === deleteTarget.id
+      );
       await softDeleteDocument(
         'activities',
         deleteTarget.id,
         `Xóa phong trào ${deleteTarget.name}`,
         deleteTarget as unknown as Record<string, unknown>
       );
+      for (const part of childParts) {
+        await softDeleteDocument(
+          'activity_participation',
+          part.id,
+          `Xóa điểm phong trào lớp ${part.className} (theo hoạt động đã xóa)`,
+          part as unknown as Record<string, unknown>
+        );
+      }
       showToast(`Đã xóa phong trào "${deleteTarget.name}".`);
       setDeleteTarget(null);
     } catch (err) {
@@ -284,14 +310,16 @@ export function ActivitiesPage() {
                           );
                           return (
                             <ParticipationRow
-                              key={cls.id}
+                              key={`${selectedActivity.id}_${cls.id}`}
                               clsName={cls.name}
                               classSize={cls.studentCount || 40}
                               initialCount={existing?.studentCount ?? 0}
                               initialAchievement={existing?.achievement ?? ''}
                               initialPoints={existing?.points ?? 0}
+                              hasExisting={Boolean(existing)}
                               isAdmin={isAdmin}
                               onSave={(cnt, ach, pts) => handleSaveParticipation(cls.id, cnt, ach, pts)}
+                              onDelete={existing ? () => handleDeleteParticipation(existing) : undefined}
                             />
                           );
                         })}
@@ -445,20 +473,30 @@ function ParticipationRow({
   initialCount,
   initialAchievement,
   initialPoints,
+  hasExisting,
   isAdmin,
   onSave,
+  onDelete,
 }: {
   clsName: string;
   classSize: number;
   initialCount: number;
   initialAchievement: string;
   initialPoints: number;
+  hasExisting: boolean;
   isAdmin: boolean;
   onSave: (count: number, achievement: string, customPts?: number) => void;
+  onDelete?: () => void;
 }) {
   const [count, setCount] = useState(initialCount);
   const [achievement, setAchievement] = useState(initialAchievement);
   const [pts, setPts] = useState<string>(String(initialPoints));
+
+  useEffect(() => {
+    setCount(initialCount);
+    setAchievement(initialAchievement);
+    setPts(String(initialPoints));
+  }, [initialCount, initialAchievement, initialPoints]);
 
   const rate = classSize > 0 ? Math.min(100, Number(((count / classSize) * 100).toFixed(1))) : 0;
 
@@ -500,13 +538,25 @@ function ParticipationRow({
       </td>
       {isAdmin && (
         <td className="px-3 py-2 text-right">
-          <button
-            type="button"
-            onClick={() => onSave(count, achievement, pts !== '' ? Number(pts) : undefined)}
-            className="px-2.5 py-1 bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold rounded"
-          >
-            Lưu
-          </button>
+          <div className="inline-flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => onSave(count, achievement, pts !== '' ? Number(pts) : undefined)}
+              className="px-2.5 py-1 bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold rounded"
+            >
+              Lưu
+            </button>
+            {hasExisting && onDelete && (
+              <button
+                type="button"
+                onClick={onDelete}
+                title="Xóa dữ liệu phong trào của lớp này"
+                className="p-1 text-red-600 hover:bg-red-50 rounded"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
         </td>
       )}
     </tr>

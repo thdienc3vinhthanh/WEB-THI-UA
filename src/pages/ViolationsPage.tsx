@@ -590,14 +590,21 @@ export function ViolationsPage() {
   ]);
 
   useEffect(() => {
-    const visibleRecordIds = new Set(
-      recordedStudentsForSelectedTypes.flatMap((item) => item.records.map((r) => r.id))
+    const validRecordIds = new Set(
+      violations
+        .filter(
+          (v) =>
+            !v.deleted &&
+            v.date === date &&
+            (entryMode !== 'by_class' || !currentClass?.id || v.classId === currentClass.id)
+        )
+        .map((v) => v.id)
     );
     setPendingDeleteViolationIds((prev) => {
-      const next = prev.filter((id) => visibleRecordIds.has(id));
+      const next = prev.filter((id) => validRecordIds.has(id));
       return next.length === prev.length ? prev : next;
     });
-  }, [recordedStudentsForSelectedTypes]);
+  }, [violations, date, entryMode, currentClass?.id]);
 
   const pendingDeleteRecords = useMemo(
     () =>
@@ -770,6 +777,13 @@ export function ViolationsPage() {
     isUpdateExistingMode,
     isExistingViolationModified,
   ]);
+
+  const hasPendingChangesToSave =
+    hasUnsavedViolationDraft ||
+    pendingDeleteRecords.length > 0 ||
+    isInlineLessonDirty ||
+    isNoSdbDirty ||
+    (isUpdateExistingMode && selectedVTypeIds.length === 0);
 
   const isBatchLessonDirty = useMemo(() => {
     for (const cls of visibleClasses) {
@@ -1744,7 +1758,7 @@ export function ViolationsPage() {
                 </div>
               )}
 
-              <form onSubmit={handleSubmitViolation} className="p-5 space-y-5">
+              <form onSubmit={handleSubmitViolation} noValidate className="p-5 space-y-5">
                 {/* Step 1: Dedicated Date Picker, Week Selector & Fri -> Thu Quick Day Row */}
                 <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-3">
                   <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5">
@@ -2622,7 +2636,7 @@ export function ViolationsPage() {
                             <input
                               type="number"
                               min={0}
-                              max={30}
+                              max={60}
                               value={val}
                               onFocus={(e) => e.currentTarget.select()}
                               onChange={(e) => {
@@ -2698,20 +2712,7 @@ export function ViolationsPage() {
                       )}
                     <button
                       type="submit"
-                      disabled={
-                        saving ||
-                        isWeekLocked ||
-                        (selectedStudents.length === 0 &&
-                          pendingDeleteRecords.length === 0 &&
-                          !isInlineLessonDirty &&
-                          !isNoSdbDirty) ||
-                        (selectedStudents.length > 0 &&
-                          selectedVTypeIds.length === 0 &&
-                          !isUpdateExistingMode &&
-                          pendingDeleteRecords.length === 0 &&
-                          !isInlineLessonDirty &&
-                          !isNoSdbDirty)
-                      }
+                      disabled={saving || isWeekLocked || !hasPendingChangesToSave}
                       className={`w-full py-2.5 px-4 disabled:opacity-50 text-white text-xs sm:text-sm font-bold rounded-lg flex items-center justify-center gap-1.5 transition-colors tabular-nums text-center ${
                         (isUpdateExistingMode && selectedVTypeIds.length === 0) ||
                         (pendingDeleteRecords.length > 0 && selectedStudents.length === 0)

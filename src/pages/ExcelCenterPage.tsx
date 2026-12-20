@@ -259,6 +259,7 @@ export function ExcelCenterPage() {
           periodLabel: `Ngày ${formatDateDDMMYYYY(expDate)}`,
           violations: list,
           weeks,
+          students,
         }),
         fileName: `Vi_pham_ngay_${expDate}.xlsx`,
       };
@@ -275,6 +276,7 @@ export function ExcelCenterPage() {
             : expWeekId,
           violations: list,
           weeks,
+          students,
         }),
         fileName: `Vi_pham_${selectedWeek?.name.replace(/\s+/g, '_') || expWeekId}.xlsx`,
       };
@@ -324,6 +326,7 @@ export function ExcelCenterPage() {
           periodLabel: `Tháng ${expMonth.split('-').reverse().join('/')}`,
           violations: list,
           weeks,
+          students,
         }),
         fileName: `Vi_pham_thang_${expMonth}.xlsx`,
       };
@@ -339,6 +342,7 @@ export function ExcelCenterPage() {
           periodLabel: `Năm học ${settings.currentSchoolYearLabel || '2026 - 2027'}`,
           violations: list,
           weeks,
+          students,
         }),
         fileName: 'Vi_pham_theo_lop.xlsx',
       };
@@ -361,6 +365,7 @@ export function ExcelCenterPage() {
           periodLabel: `Năm học ${settings.currentSchoolYearLabel || '2026 - 2027'}`,
           violations: list,
           weeks,
+          students,
         }),
         fileName: stu ? `Vi_pham_${stu.studentCode}.xlsx` : 'Vi_pham_hoc_sinh.xlsx',
       };
